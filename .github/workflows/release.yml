@@ -15,7 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os-type: [ windows-2022, macos-latest ]
+        os-type: [ windows-2022, macos-15 ]
         ac-version: [ 25, 26, 27, 28, 29 ]
 
     steps:
@@ -32,7 +32,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.os-type == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: ${{ matrix.os-type == 'macos-15' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -46,7 +46,7 @@ jobs:
         run: |
           mkdir -p dist
           PKG_DIR=$(find Build -type d -name Package | head -n 1)
-          OS_LABEL=$([ "${{ matrix.os-type }}" = "macos-latest" ] && echo "macOS" || echo "Windows")
+          OS_LABEL=$([ "${{ matrix.os-type }}" = "macos-15" ] && echo "macOS" || echo "Windows")
           (cd "$PKG_DIR" && zip -r "${GITHUB_WORKSPACE}/dist/SendToKeynote-AC${{ matrix.ac-version }}-${OS_LABEL}.zip" .)
 
       - name: Upload artifact
@@ -75,5 +75,6 @@ jobs:
 
             ### Install
             1. Unzip the archive for your OS and Archicad version.
-            2. Open Archicad -> **Options -> Add-On Manager**, load `SendToKeynote.bundle` (Mac) or `SendToKeynote.apx` (Windows).
-            3. Create a Publisher Set named **Keynote** with your layouts set to **PDF**, then click **Tools -> Send to Keynote...**.
+            2. On **macOS**, clear quarantine once with `xattr -cr SendToKeynote.bundle`, then load it via **Options -> Add-On Manager** (or copy into `/Applications/GRAPHISOFT/Archicad <ver>/Add-Ons/`).
+            3. On **Windows**, load `SendToKeynote.apx` via **Options -> Add-On Manager** (or copy into your Archicad `Add-Ons` folder).
+            4. Create a Publisher Set named **`Keynote`** with your layouts set to **PDF**, then click **Options -> Send to Keynote...**.

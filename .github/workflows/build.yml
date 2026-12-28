@@ -33,8 +33,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os-type: [ macos-15 ]
-        ac-version: [ 27 ]
+        os-type: [ windows-2022, macos-15 ]
+        ac-version: [ 25, 26, 27, 28, 29 ]
 
     steps:
       - name: Checkout repository with submodules
@@ -50,7 +50,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.os-type == 'macos-15' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
 
       - uses: Swatinem/rust-cache@v2
         with:
