@@ -1,0 +1,79 @@
+name: Release Send to Keynote
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-matrix:
+    runs-on: ${{ matrix.os-type }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os-type: [ windows-2022, macos-latest ]
+        ac-version: [ 25, 26, 27, 28, 29 ]
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.os-type == 'macos-latest' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build and package Add-On
+        run: |
+          python Tools/BuildAddOn.py --configFile config.json --acVersion ${{ matrix.ac-version }} --buildConfig RelWithDebInfo --package
+
+      - name: Collect release zip
+        run: |
+          mkdir -p dist
+          PKG_DIR=$(find Build -type d -name Package | head -n 1)
+          OS_LABEL=$([ "${{ matrix.os-type }}" = "macos-latest" ] && echo "macOS" || echo "Windows")
+          (cd "$PKG_DIR" && zip -r "${GITHUB_WORKSPACE}/dist/SendToKeynote-AC${{ matrix.ac-version }}-${OS_LABEL}.zip" .)
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-AC${{ matrix.ac-version }}-${{ matrix.os-type }}
+          path: dist/*.zip
+
+  publish-release:
+    needs: build-matrix
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.zip
+          name: "Send to Keynote ${{ github.ref_name }}"
+          body: |
+            Archicad Add-On builds for macOS (`.bundle` -> Keynote) and Windows (`.apx` -> editable `.pptx`) across Archicad 25–29.
+
+            ### Install
+            1. Unzip the archive for your OS and Archicad version.
+            2. Open Archicad -> **Options -> Add-On Manager**, load `SendToKeynote.bundle` (Mac) or `SendToKeynote.apx` (Windows).
+            3. Create a Publisher Set named **Keynote** with your layouts set to **PDF**, then click **Tools -> Send to Keynote...**.

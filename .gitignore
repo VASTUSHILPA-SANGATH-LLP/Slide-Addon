@@ -1,0 +1,8 @@
+Build/*
+.DS_Store
+.vscode
+out/*
+dist/*
+rust/target/*
+CMakeUserPresets.json
+APIDevKit-*/

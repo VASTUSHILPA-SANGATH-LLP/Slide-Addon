@@ -1,0 +1,13 @@
+{
+    "addOnName": "SendToKeynote",
+    "defaultLanguage": "INT",
+    "languages": [
+        "INT"
+    ],
+    "version": "0.1.0",
+    "copyright": {
+        "name": "Vastushilpa Sangath LLP",
+        "year": "2026"
+    },
+    "description": "Publish Archicad layouts directly into an editable Keynote or PowerPoint deck"
+}

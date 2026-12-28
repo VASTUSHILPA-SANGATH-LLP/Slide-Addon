@@ -1,0 +1,12 @@
+[package]
+name = "shilp_deck_cli"
+version = "0.1.0"
+edition = "2021"
+description = "CLI for converting Archicad published PDFs into editable PPTX/Keynote decks"
+
+[[bin]]
+name = "shilp-deck"
+path = "src/main.rs"
+
+[dependencies]
+shilp_deck_core = { path = "../shilp_deck_core" }

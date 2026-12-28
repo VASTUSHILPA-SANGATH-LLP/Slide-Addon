@@ -1,0 +1,67 @@
+name: Build Send to Keynote
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  rust-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+      - name: Run Rust unit tests
+        working-directory: rust
+        run: cargo test --workspace
+
+  build-addon:
+    needs: rust-tests
+    runs-on: ${{ matrix.os-type }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os-type: [ macos-15 ]
+        ac-version: [ 27 ]
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build Archicad Add-On
+        run: |
+          python Tools/BuildAddOn.py --configFile config.json --acVersion ${{ matrix.ac-version }} --buildConfig RelWithDebInfo --package
+
+      - name: Upload packaged Add-On
+        uses: actions/upload-artifact@v4
+        with:
+          name: SendToKeynote-AC${{ matrix.ac-version }}-${{ matrix.os-type }}
+          path: Build/**/Package/**

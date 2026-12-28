@@ -1,0 +1,14 @@
+[package]
+name = "shilp_deck_core"
+version = "0.1.0"
+edition = "2021"
+description = "Fast Archicad PDF folder to editable Keynote/PPTX deck builder"
+
+[lib]
+name = "shilp_deck_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+hayro = "0.4"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+rayon = "1.10"

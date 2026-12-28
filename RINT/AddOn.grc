@@ -1,0 +1,10 @@
+#include "ResourceIds.hpp"
+
+'STR#' ID_ADDON_INFO "Add-on Name and Description" {
+/* [  1] */		"Send to Keynote"
+/* [  2] */		"Publishes the Keynote publisher set and opens an editable slide deck."
+}
+
+'STR#' ID_ADDON_MENU "Strings for the Menu" {
+/* [  1] */		"Send to Keynote... ^E3 ^ES ^EE ^EI ^ED ^ET ^10001"
+}
