@@ -51,11 +51,11 @@ on processPdfFolderPath(folderPosix)
 	-- `paragraphs of` handles CR (\r) returned by `do shell script`, LF (\n), and CRLF (\r\n).
 	set rawLines to paragraphs of pdfListText
 	
-	-- Pre-convert each PDF to a crisp high-res JPEG via built-in macOS `sips`
-	-- (2880px max edge, quality 90 -> ~5-15x smaller Keynote file, sharp on 16:9 projectors).
+	-- Pre-convert each PDF to a crisp, lossless high-res PNG via built-in macOS `sips`
+	-- (4096px max edge -> sharp thin CAD lines and text with zero JPEG blur).
 	-- Falls back to the original PDF if `sips` fails on any sheet.
-	set jpgDir to folderPosix & "/_keynote_jpg"
-	do shell script "/bin/mkdir -p " & quoted form of jpgDir
+	set pngDir to folderPosix & "/_keynote_png"
+	do shell script "/bin/mkdir -p " & quoted form of pngDir
 	
 	set pdfItems to {}
 	set usedNames to {}
@@ -71,13 +71,13 @@ on processPdfFolderPath(folderPosix)
 				set dupIdx to dupIdx + 1
 			end repeat
 			set end of usedNames to outName
-			set jpgPath to jpgDir & "/" & outName & ".jpg"
+			set pngPath to pngDir & "/" & outName & ".png"
 			set chosenPath to pStr
 			try
-				do shell script "/usr/bin/sips -s format jpeg -s formatOptions 90 -Z 2880 " & quoted form of pStr & " --out " & quoted form of jpgPath & " >/dev/null 2>&1"
-				set checkOk to do shell script "test -s " & quoted form of jpgPath & " && echo OK || echo NO"
+				do shell script "/usr/bin/sips -s format png -Z 4096 " & quoted form of pStr & " --out " & quoted form of pngPath & " >/dev/null 2>&1"
+				set checkOk to do shell script "test -s " & quoted form of pngPath & " && echo OK || echo NO"
 				if checkOk is "OK" then
-					set chosenPath to jpgPath
+					set chosenPath to pngPath
 				end if
 			end try
 			try
@@ -179,4 +179,25 @@ on processPdfFolderPath(folderPosix)
 			end if
 		end tell
 	end tell
+	
+	if slidesAdded > 0 then
+		set userChoice to button returned of (display dialog "Keynote deck is ready (" & slidesAdded & " slides). Do you want to save the .key file or open it in Keynote?" buttons {"Open in Keynote", "Save .key File"} default button "Save .key File" with title "Send to Keynote")
+		if userChoice is "Save .key File" then
+			set saveFile to choose file name with prompt "Save Keynote deck as:" default name "Archicad_Deck.key"
+			set savePosix to POSIX path of saveFile
+			if savePosix does not end with ".key" then
+				set savePosix to savePosix & ".key"
+			end if
+			set saveRef to POSIX file savePosix
+			tell application "Keynote"
+				save newDoc in saveRef
+				try
+					close newDoc saving no
+				end try
+			end tell
+			display dialog "Saved Keynote deck to:" & return & savePosix buttons {"OK"} default button "OK" with title "Send to Keynote"
+		else
+			tell application "Keynote" to activate
+		end if
+	end if
 end processPdfFolderPath
