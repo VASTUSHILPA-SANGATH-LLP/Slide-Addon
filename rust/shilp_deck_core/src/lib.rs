@@ -106,7 +106,7 @@ mod tests {
 
         let slides = vec![pdf_render::RenderedSlide {
             title: "A1.01 Ground & First Floor <Test>".to_string(),
-            png_bytes: vec![137, 80, 78, 71, 13, 10, 26, 10],
+            image_bytes: vec![0xFF, 0xD8, 0xFF, 0xE0],
             width_px: 1920,
             height_px: 1080,
         }];
@@ -119,7 +119,7 @@ mod tests {
         assert!(archive.by_name("[Content_Types].xml").is_ok());
         assert!(archive.by_name("ppt/presentation.xml").is_ok());
         assert!(archive.by_name("ppt/slides/slide1.xml").is_ok());
-        assert!(archive.by_name("ppt/media/slide1.png").is_ok());
+        assert!(archive.by_name("ppt/media/slide1.jpg").is_ok());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

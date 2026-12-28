@@ -40,8 +40,8 @@ pub fn write_editable_pptx(out_path: &Path, slides: &[RenderedSlide]) -> Result<
 
     for (idx, slide) in slides.iter().enumerate() {
         let num = idx + 1;
-        let media_name = format!("slide{num}.png");
-        write_entry(&mut zip, &format!("ppt/media/{media_name}"), &slide.png_bytes, opts)?;
+        let media_name = format!("slide{num}.jpg");
+        write_entry(&mut zip, &format!("ppt/media/{media_name}"), &slide.image_bytes, opts)?;
         write_entry(
             &mut zip,
             &format!("ppt/slides/_rels/slide{num}.xml.rels"),
@@ -168,7 +168,7 @@ fn content_types_xml(slide_count: usize) -> Vec<u8> {
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
   <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
   <Default Extension="xml" ContentType="application/xml"/>
-  <Default Extension="png" ContentType="image/png"/>
+  <Default Extension="jpg" ContentType="image/jpeg"/>
   <Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/>
   <Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/>
   <Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/>

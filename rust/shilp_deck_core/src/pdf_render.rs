@@ -1,15 +1,20 @@
 use std::fs;
+use std::io::Cursor;
 use std::sync::Arc;
 
 use hayro::{render, InterpreterSettings, Pdf, RenderSettings};
+use image::codecs::jpeg::JpegEncoder;
+use image::ColorType;
 use rayon::prelude::*;
 
 use crate::scanner::PdfSource;
 
+const JPEG_QUALITY: u8 = 90;
+
 #[derive(Debug, Clone)]
 pub struct RenderedSlide {
     pub title: String,
-    pub png_bytes: Vec<u8>,
+    pub image_bytes: Vec<u8>,
     pub width_px: u32,
     pub height_px: u32,
 }
@@ -54,7 +59,24 @@ fn render_single_pdf(src: &PdfSource, scale: f32) -> Result<Vec<RenderedSlide>, 
         let pixmap = render(page, &interpreter_settings, &render_settings);
         let width_px = pixmap.width() as u32;
         let height_px = pixmap.height() as u32;
-        let png_bytes = pixmap.take_png();
+        let rgba = pixmap.data_as_u8_slice();
+
+        // Convert premultiplied RGBA8 (already composited over white by hayro) to RGB8 for JPEG.
+        let mut rgb = Vec::with_capacity((width_px as usize) * (height_px as usize) * 3);
+        for px in rgba.chunks_exact(4) {
+            rgb.push(px[0]);
+            rgb.push(px[1]);
+            rgb.push(px[2]);
+        }
+
+        let mut image_bytes = Vec::new();
+        {
+            let mut cursor = Cursor::new(&mut image_bytes);
+            let mut encoder = JpegEncoder::new_with_quality(&mut cursor, JPEG_QUALITY);
+            encoder
+                .encode(&rgb, width_px, height_px, ColorType::Rgb8.into())
+                .map_err(|e| format!("JPEG encode error: {e}"))?;
+        }
 
         let title = if total > 1 {
             format!("{} ({}/{})", src.title, idx + 1, total)
@@ -64,7 +86,7 @@ fn render_single_pdf(src: &PdfSource, scale: f32) -> Result<Vec<RenderedSlide>, 
 
         out.push(RenderedSlide {
             title,
-            png_bytes,
+            image_bytes,
             width_px,
             height_px,
         });

@@ -55,16 +55,31 @@ on processPdfFolderPath(folderPosix)
 	-- `paragraphs of` handles CR (\r) returned by `do shell script`, LF (\n), and CRLF (\r\n).
 	set rawLines to paragraphs of pdfListText
 	
-	-- Pre-resolve all POSIX paths to aliases OUTSIDE `tell application "Keynote"`
-	-- so AppleScript never hits a Keynote-context file coercion error.
+	-- Pre-convert each PDF to a crisp high-res JPEG via built-in macOS `sips`
+	-- (2880px max edge, quality 90 -> ~5-15x smaller Keynote file, sharp on 16:9 projectors).
+	-- Falls back to the original PDF if `sips` fails on any sheet.
+	set jpgDir to folderPosix & "/_keynote_jpg"
+	do shell script "/bin/mkdir -p " & quoted form of jpgDir
+	
 	set pdfItems to {}
+	set itemIdx to 0
 	repeat with lineItem in rawLines
 		set pStr to lineItem as text
 		if pStr starts with "/" then
+			set itemIdx to itemIdx + 1
+			set pdfTitle to my basenameWithoutPdf(pStr)
+			set jpgPath to jpgDir & "/slide_" & itemIdx & ".jpg"
+			set chosenPath to pStr
 			try
-				set pdfAlias to (POSIX file pStr) as alias
-				set pdfTitle to my basenameWithoutPdf(pStr)
-				set end of pdfItems to {pdfAlias, pdfTitle}
+				do shell script "/usr/bin/sips -s format jpeg -s formatOptions 90 -Z 2880 " & quoted form of pStr & " --out " & quoted form of jpgPath & " >/dev/null 2>&1"
+				set checkOk to do shell script "test -s " & quoted form of jpgPath & " && echo OK || echo NO"
+				if checkOk is "OK" then
+					set chosenPath to jpgPath
+				end if
+			end try
+			try
+				set mediaAlias to (POSIX file chosenPath) as alias
+				set end of pdfItems to {mediaAlias, pdfTitle}
 			end try
 		end if
 	end repeat
