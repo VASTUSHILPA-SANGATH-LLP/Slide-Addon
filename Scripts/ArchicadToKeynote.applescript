@@ -32,12 +32,8 @@ on basenameWithoutPdf(posixPath)
 			set fileName to text 1 thru -5 of fileName
 		end if
 	end if
-	set AppleScript's text item delimiters to "_"
-	set nameParts to text items of fileName
-	set AppleScript's text item delimiters to " "
-	set cleanName to nameParts as text
 	set AppleScript's text item delimiters to oldDelims
-	return cleanName
+	return fileName
 end basenameWithoutPdf
 
 on processPdfFolderPath(folderPosix)
@@ -62,13 +58,20 @@ on processPdfFolderPath(folderPosix)
 	do shell script "/bin/mkdir -p " & quoted form of jpgDir
 	
 	set pdfItems to {}
-	set itemIdx to 0
+	set usedNames to {}
 	repeat with lineItem in rawLines
 		set pStr to lineItem as text
 		if pStr starts with "/" then
-			set itemIdx to itemIdx + 1
-			set pdfTitle to my basenameWithoutPdf(pStr)
-			set jpgPath to jpgDir & "/slide_" & itemIdx & ".jpg"
+			set pdfBaseName to my basenameWithoutPdf(pStr)
+			if pdfBaseName is "" then set pdfBaseName to "sheet"
+			set outName to pdfBaseName
+			set dupIdx to 2
+			repeat while usedNames contains outName
+				set outName to pdfBaseName & "_" & dupIdx
+				set dupIdx to dupIdx + 1
+			end repeat
+			set end of usedNames to outName
+			set jpgPath to jpgDir & "/" & outName & ".jpg"
 			set chosenPath to pStr
 			try
 				do shell script "/usr/bin/sips -s format jpeg -s formatOptions 90 -Z 2880 " & quoted form of pStr & " --out " & quoted form of jpgPath & " >/dev/null 2>&1"
@@ -79,7 +82,7 @@ on processPdfFolderPath(folderPosix)
 			end try
 			try
 				set mediaAlias to (POSIX file chosenPath) as alias
-				set end of pdfItems to {mediaAlias, pdfTitle}
+				set end of pdfItems to mediaAlias
 			end try
 		end if
 	end repeat
@@ -114,10 +117,7 @@ on processPdfFolderPath(folderPosix)
 			set isFirstSlide to true
 			set slidesAdded to 0
 			
-			repeat with entry in pdfItems
-				set pdfAlias to item 1 of entry
-				set rawName to item 2 of entry
-				
+			repeat with pdfAlias in pdfItems
 				if isFirstSlide then
 					set targetSlide to current slide
 					if blankMaster is not missing value then
@@ -142,28 +142,7 @@ on processPdfFolderPath(folderPosix)
 				end if
 				
 				tell targetSlide
-					-- Unlocked, editable title text box at top-left
-					try
-						set titleBox to make new text item with properties {object text:rawName}
-						try
-							set position of titleBox to {64, 28}
-						end try
-						try
-							set width of titleBox to 1792
-						end try
-						try
-							set height of titleBox to 56
-						end try
-						try
-							set font of object text of titleBox to "Helvetica Neue"
-							set size of object text of titleBox to 26
-						end try
-						try
-							set locked of titleBox to false
-						end try
-					end try
-					
-					-- Unlocked, freely movable/resizable/croppable PDF drawing
+					-- Unlocked, freely movable/resizable/croppable drawing (no title text box)
 					set imgItem to make new image with properties {file:pdfAlias}
 					try
 						set locked of imgItem to false
@@ -172,8 +151,8 @@ on processPdfFolderPath(folderPosix)
 						set imgW to width of imgItem
 						set imgH to height of imgItem
 						if imgW > 0 and imgH > 0 then
-							set maxW to 1792
-							set maxH to 920
+							set maxW to 1856
+							set maxH to 1016
 							set scaleW to maxW / imgW
 							set scaleH to maxH / imgH
 							if scaleW < scaleH then
@@ -185,7 +164,7 @@ on processPdfFolderPath(folderPosix)
 							set newH to round (imgH * fitScale)
 							set width of imgItem to newW
 							set height of imgItem to newH
-							set position of imgItem to {(1920 - newW) / 2, 100 + ((maxH - newH) / 2)}
+							set position of imgItem to {(1920 - newW) / 2, (1080 - newH) / 2}
 						end if
 					end try
 				end tell
