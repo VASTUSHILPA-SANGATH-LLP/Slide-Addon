@@ -49,9 +49,7 @@ on processPdfFolder(folderAlias)
 		error "No PDF files were found in: " & folderPosix
 	end if
 	
-	set AppleScript's text item delimiters to linefeed
-	set pdfPaths to text items of pdfListText
-	set AppleScript's text item delimiters to ""
+	set pdfPaths to paragraphs of pdfListText
 	
 	tell application "Keynote"
 		activate
