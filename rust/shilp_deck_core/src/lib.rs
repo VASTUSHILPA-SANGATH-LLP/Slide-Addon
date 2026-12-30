@@ -42,11 +42,22 @@ pub fn build_pptx_from_folder(
 
 /// Runs `ArchicadToKeynote.applescript` on macOS via `osascript`.
 #[cfg(target_os = "macos")]
-pub fn run_keynote_applescript(pdf_dir: &Path, resources_dir: Option<&Path>) -> Result<(), String> {
+pub fn run_keynote_applescript(
+    pdf_dir: &Path,
+    resources_dir: Option<&Path>,
+    out_path: Option<&Path>,
+    format: Option<&str>,
+) -> Result<(), String> {
     let script_path = resolve_applescript(resources_dir)?;
-    let output = std::process::Command::new("osascript")
-        .arg(&script_path)
-        .arg(pdf_dir)
+    let mut cmd = std::process::Command::new("osascript");
+    cmd.arg(&script_path).arg(pdf_dir);
+    if let Some(out) = out_path {
+        cmd.arg(out);
+        if let Some(fmt) = format {
+            cmd.arg(fmt);
+        }
+    }
+    let output = cmd
         .output()
         .map_err(|e| format!("Failed to launch osascript: {e}"))?;
 

@@ -10,6 +10,7 @@
 
 #include <cctype>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -47,7 +48,7 @@ static void EnsureDirExists (const std::string& path)
 #endif
 }
 
-static std::string CreateUniqueTempFolder ()
+static std::string GetTempRootDir ()
 {
 	std::string base;
 #if defined(_WIN32)
@@ -67,11 +68,25 @@ static std::string CreateUniqueTempFolder ()
 	}
 	const std::string root = base + sep + "ShilpSendToKeynote";
 	EnsureDirExists (root);
+	return root;
+}
 
+static char PathSep ()
+{
+#if defined(_WIN32)
+	return '\\';
+#else
+	return '/';
+#endif
+}
+
+static std::string CreateUniqueTempFolder ()
+{
+	const std::string root = GetTempRootDir ();
 	const auto ms = std::chrono::duration_cast<std::chrono::milliseconds> (
 		std::chrono::system_clock::now ().time_since_epoch ()
 	).count ();
-	const std::string folder = root + sep + std::to_string (ms);
+	const std::string folder = root + PathSep () + std::to_string (ms);
 	EnsureDirExists (folder);
 	return folder;
 }
@@ -218,6 +233,204 @@ static void RunSendToKeynote ()
 	}
 }
 
+#if defined(ServerMainVers_2600)
+
+static const char* kMimePowerPoint = "application/vnd.sangath.powerpoint";
+#if defined(macintosh)
+static const char* kMimeKeynote = "application/vnd.sangath.keynote";
+#endif
+
+struct PublishSession {
+	std::string targetPath;
+	std::string sessionFolder;
+	int64_t     lastMs = 0;
+	int         itemIndex = 0;
+};
+
+static PublishSession g_pubSession;
+
+static int64_t NowMs ()
+{
+	return std::chrono::duration_cast<std::chrono::milliseconds> (
+		std::chrono::system_clock::now ().time_since_epoch ()
+	).count ();
+}
+
+static void AppendPublishLog (const char* fmt, API_SaveMethod method, const char* path, int itemIndex)
+{
+	const std::string logPath = GetTempRootDir () + PathSep () + "publish_debug.log";
+	FILE* fp = std::fopen (logPath.c_str (), "a");
+	if (fp == nullptr)
+		return;
+	std::fprintf (fp, "%lld\tfmt=%s\tmethod=%d\tidx=%d\tpath=%s\n",
+		static_cast<long long> (NowMs ()),
+		fmt,
+		static_cast<int> (method),
+		itemIndex,
+		path != nullptr ? path : "(null)");
+	std::fclose (fp);
+}
+
+static GSErrCode ExportCurrentToHiddenPdf (const std::string& pdfPath)
+{
+	API_FileSavePars fsp = {};
+	fsp.fileTypeID = APIFType_PdfFile;
+	IO::Location pdfLoc (Utf8ToUniString (pdfPath.c_str ()));
+	fsp.file = &pdfLoc;
+
+	API_SavePars_Pdf pdfPars = {};
+
+#if defined(ServerMainVers_2700)
+	return ACAPI_ProjectOperation_Save (&fsp, &pdfPars);
+#else
+	return ACAPI_Automate (APIDo_SaveID, &fsp, &pdfPars);
+#endif
+}
+
+static GSErrCode PublishDeckCommon (
+	const char* formatExt,
+	API_SaveMethod method,
+	const char* path,
+	GS::UniString* reportStr)
+{
+	if (path == nullptr || *path == '\0') {
+		if (reportStr != nullptr) {
+			*reportStr = GS::UniString ("Missing output path.");
+		}
+		return APIERR_BADPARS;
+	}
+
+	const int64_t now = NowMs ();
+	const std::string target (path);
+	if (g_pubSession.targetPath != target || g_pubSession.sessionFolder.empty () || (now - g_pubSession.lastMs) > 15000) {
+		g_pubSession.targetPath = target;
+		g_pubSession.sessionFolder = GetTempRootDir () + PathSep () + "pub_" + std::to_string (now);
+		EnsureDirExists (g_pubSession.sessionFolder);
+		g_pubSession.itemIndex = 0;
+	}
+	g_pubSession.lastMs = now;
+	g_pubSession.itemIndex += 1;
+
+	AppendPublishLog (formatExt, method, path, g_pubSession.itemIndex);
+
+	char nameBuf[32] = {0};
+	std::snprintf (nameBuf, sizeof (nameBuf), "%04d.pdf", g_pubSession.itemIndex);
+	const std::string pdfPath = g_pubSession.sessionFolder + PathSep () + nameBuf;
+
+	GSErrCode saveErr = ExportCurrentToHiddenPdf (pdfPath);
+	if (saveErr != NoError) {
+		if (reportStr != nullptr) {
+			*reportStr = GS::UniString ("Could not export layout for slide deck.");
+		}
+		return saveErr;
+	}
+
+	const std::string resDirUtf8 = GetBundleResourcesDir ();
+	char errBuf[2048] = {0};
+	int32_t rc = shilp_deck_export_silent (
+		g_pubSession.sessionFolder.c_str (),
+		path,
+		formatExt,
+		resDirUtf8.empty () ? nullptr : resDirUtf8.c_str (),
+		errBuf,
+		sizeof (errBuf)
+	);
+	if (rc != 0) {
+		if (reportStr != nullptr) {
+			*reportStr = errBuf[0] != '\0'
+				? Utf8ToUniString (errBuf)
+				: GS::UniString ("Failed building slide deck.");
+		}
+		return Error;
+	}
+
+	return NoError;
+}
+
+static GSErrCode PublishSaveOptionNoop (API_SaveMethod method, API_UserData* userData)
+{
+	(void)method;
+	(void)userData;
+	return NoError;
+}
+
+static GSErrCode PublishSavePowerPoint (
+	API_SaveMethod method,
+	const char* path,
+	API_UserData* userData,
+	GS::UniString* reportStr)
+{
+	(void)userData;
+	return PublishDeckCommon ("pptx", method, path, reportStr);
+}
+
+#if defined(macintosh)
+static GSErrCode PublishSaveKeynote (
+	API_SaveMethod method,
+	const char* path,
+	API_UserData* userData,
+	GS::UniString* reportStr)
+{
+	(void)userData;
+	return PublishDeckCommon ("key", method, path, reportStr);
+}
+#endif
+
+#if defined(ServerMainVers_2700)
+static GSErrCode PublishFormatInfoGetter (const API_UserData* const userData, GS::UniString& info, bool general)
+{
+	(void)userData;
+	(void)general;
+	info = GS::UniString ("16:9 editable slide deck");
+	return NoError;
+}
+#endif
+
+static GSErrCode RegisterSingleDeckFormat (
+	const char* mimeType,
+	const char* popUpName,
+	const char* fileExt)
+{
+	API_PublishFormatData formatData;
+	formatData.mimeType = GS::UniString (mimeType);
+	formatData.popUpText = GS::UniString (popUpName);
+	formatData.fileExtText2D = GS::UniString (fileExt);
+	formatData.fileExtText3D = GS::UniString ("");
+	formatData.windowTypes.Push (APIWind_LayoutID);
+	formatData.singleFile = true;
+	formatData.windowTypesInSingleFile.Push (APIWind_LayoutID);
+	formatData.iconID = DG::Icon::NoIcon;
+
+#if defined(ServerMainVers_2700)
+	return ACAPI_AddOnIntegration_RegisterPublishFormat (formatData);
+#else
+	return ACAPI_Register_PublishFormat (formatData);
+#endif
+}
+
+static GSErrCode InstallDeckFormatHandlers (const char* mimeType, SaveWithOptionProc* saveProc)
+{
+#if defined(ServerMainVers_2700)
+	GSErrCode err = ACAPI_AddOnIntegration_InstallPublisherSaveWithOptionMethod (mimeType, saveProc);
+	if (err != NoError) return err;
+	err = ACAPI_AddOnIntegration_InstallPublisherSaveOption (mimeType, PublishSaveOptionNoop);
+	if (err != NoError) return err;
+	err = ACAPI_AddOnIntegration_InstallPublisherSaveInitialOption (mimeType, PublishSaveOptionNoop);
+	if (err != NoError) return err;
+	err = ACAPI_AddOnIntegration_InstallPublisherFormatInfoGetter (mimeType, PublishFormatInfoGetter);
+	return err;
+#else
+	GSErrCode err = ACAPI_Install_PublisherSaveWithOptionMethod (mimeType, saveProc);
+	if (err != NoError) return err;
+	err = ACAPI_Install_PublisherSaveOption (mimeType, PublishSaveOptionNoop);
+	if (err != NoError) return err;
+	err = ACAPI_Install_PublisherSaveInitialOption (mimeType, PublishSaveOptionNoop);
+	return err;
+#endif
+}
+
+#endif // ServerMainVers_2600
+
 } // namespace
 
 static GSErrCode MenuCommandHandler (const API_MenuParams* menuParams)
@@ -245,19 +458,39 @@ API_AddonType CheckEnvironment (API_EnvirParams* envir)
 GSErrCode RegisterInterface (void)
 {
 #ifdef ServerMainVers_2700
-	return ACAPI_MenuItem_RegisterMenu (AddOnMenuID, 0, MenuCode_Tools, MenuFlag_Default);
+	GSErrCode err = ACAPI_MenuItem_RegisterMenu (AddOnMenuID, 0, MenuCode_Tools, MenuFlag_Default);
 #else
-	return ACAPI_Register_Menu (AddOnMenuID, 0, MenuCode_Tools, MenuFlag_Default);
+	GSErrCode err = ACAPI_Register_Menu (AddOnMenuID, 0, MenuCode_Tools, MenuFlag_Default);
 #endif
+	if (err != NoError)
+		return err;
+
+#if defined(ServerMainVers_2600)
+#if defined(macintosh)
+	(void)RegisterSingleDeckFormat (kMimeKeynote, "Keynote", "key");
+#endif
+	(void)RegisterSingleDeckFormat (kMimePowerPoint, "PowerPoint", "pptx");
+#endif
+	return NoError;
 }
 
 GSErrCode Initialize (void)
 {
 #ifdef ServerMainVers_2700
-	return ACAPI_MenuItem_InstallMenuHandler (AddOnMenuID, MenuCommandHandler);
+	GSErrCode err = ACAPI_MenuItem_InstallMenuHandler (AddOnMenuID, MenuCommandHandler);
 #else
-	return ACAPI_Install_MenuHandler (AddOnMenuID, MenuCommandHandler);
+	GSErrCode err = ACAPI_Install_MenuHandler (AddOnMenuID, MenuCommandHandler);
 #endif
+	if (err != NoError)
+		return err;
+
+#if defined(ServerMainVers_2600)
+#if defined(macintosh)
+	(void)InstallDeckFormatHandlers (kMimeKeynote, PublishSaveKeynote);
+#endif
+	(void)InstallDeckFormatHandlers (kMimePowerPoint, PublishSavePowerPoint);
+#endif
+	return NoError;
 }
 
 GSErrCode FreeData (void)

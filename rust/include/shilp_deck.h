@@ -23,6 +23,22 @@ int32_t shilp_deck_build_from_folder(
     size_t err_buf_len
 );
 
+/**
+ * Silent deck export for Archicad's native Publisher Format dropdown.
+ * - On macOS: runs ArchicadToKeynote.applescript with (pdf_dir, out_path, format).
+ * - On Windows: writes editable .pptx directly to out_path without launching PowerPoint.
+ *
+ * Returns 0 on success, non-zero on failure (with UTF-8 error message written to err_buf).
+ */
+int32_t shilp_deck_export_silent(
+    const char* pdf_dir,
+    const char* out_path,
+    const char* format,
+    const char* resources_dir,
+    char* err_buf,
+    size_t err_buf_len
+);
+
 #ifdef __cplusplus
 }
 #endif

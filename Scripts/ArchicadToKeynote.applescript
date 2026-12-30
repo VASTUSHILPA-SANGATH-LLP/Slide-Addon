@@ -4,12 +4,20 @@
 -- Zero external dependencies (no Python / Xcode Command Line Tools required).
 
 on run argv
-	if (count of argv) > 0 then
+	if (count of argv) >= 2 then
 		set folderPath to item 1 of argv
-		my processPdfFolderPath(folderPath)
+		set outDeckPath to item 2 of argv
+		set outFormat to ""
+		if (count of argv) >= 3 then
+			set outFormat to item 3 of argv
+		end if
+		my processPdfFolderPath(folderPath, outDeckPath, outFormat)
+	else if (count of argv) = 1 then
+		set folderPath to item 1 of argv
+		my processPdfFolderPath(folderPath, "", "")
 	else
 		set chosenFolder to choose folder with prompt "Select the folder containing published Archicad PDFs:"
-		my processPdfFolderPath(POSIX path of chosenFolder)
+		my processPdfFolderPath(POSIX path of chosenFolder, "", "")
 	end if
 end run
 
@@ -17,7 +25,7 @@ on open droppedItems
 	repeat with anItem in droppedItems
 		set itemInfo to info for anItem
 		if folder of itemInfo then
-			my processPdfFolderPath(POSIX path of anItem)
+			my processPdfFolderPath(POSIX path of anItem, "", "")
 		end if
 	end repeat
 end open
@@ -37,7 +45,7 @@ on basenameWithoutPdf(posixPath)
 	return fileName
 end basenameWithoutPdf
 
-on processPdfFolderPath(folderPosix)
+on processPdfFolderPath(folderPosix, outDeckPosix, outFormat)
 	-- Normalize trailing slash so `find` never produces double slashes (//)
 	if folderPosix ends with "/" and (count of folderPosix) > 1 then
 		set folderPosix to text 1 thru -2 of folderPosix
@@ -160,37 +168,64 @@ on processPdfFolderPath(folderPosix)
 	end tell
 	
 	if slidesAdded > 0 then
-		set userChoice to button returned of (display dialog "Deck is ready (" & slidesAdded & " slides). What would you like to do?" buttons {"Open in Keynote", "Save .pptx", "Save .key"} default button "Save .key" with title "Send to Keynote")
-		if userChoice is "Save .key" then
-			set saveFile to choose file name with prompt "Save Keynote deck as:" default name "Archicad_Deck.key"
-			set savePosix to POSIX path of saveFile
-			if savePosix does not end with ".key" then
-				set savePosix to savePosix & ".key"
+		if outDeckPosix is not "" then
+			set targetPosix to outDeckPosix
+			set usePptx to (outFormat is "pptx") or (targetPosix ends with ".pptx") or (targetPosix ends with ".PPTX")
+			if usePptx then
+				if (targetPosix does not end with ".pptx") and (targetPosix does not end with ".PPTX") then
+					set targetPosix to targetPosix & ".pptx"
+				end if
+			else
+				if (targetPosix does not end with ".key") and (targetPosix does not end with ".KEY") then
+					set targetPosix to targetPosix & ".key"
+				end if
 			end if
-			set saveRef to POSIX file savePosix
+			set parentDir to do shell script "/usr/bin/dirname " & quoted form of targetPosix
+			do shell script "/bin/mkdir -p " & quoted form of parentDir
+			set saveRef to POSIX file targetPosix
 			tell application "Keynote"
-				save newDoc in saveRef
+				if usePptx then
+					export newDoc to saveRef as Microsoft PowerPoint
+				else
+					save newDoc in saveRef
+				end if
 				try
 					close newDoc saving no
 				end try
 			end tell
-			display dialog "Saved Keynote deck to:" & return & savePosix buttons {"OK"} default button "OK" with title "Send to Keynote"
-		else if userChoice is "Save .pptx" then
-			set saveFile to choose file name with prompt "Save PowerPoint deck as:" default name "Archicad_Deck.pptx"
-			set savePosix to POSIX path of saveFile
-			if savePosix does not end with ".pptx" then
-				set savePosix to savePosix & ".pptx"
-			end if
-			set saveRef to POSIX file savePosix
-			tell application "Keynote"
-				export newDoc to saveRef as Microsoft PowerPoint
-				try
-					close newDoc saving no
-				end try
-			end tell
-			display dialog "Saved PowerPoint deck to:" & return & savePosix buttons {"OK"} default button "OK" with title "Send to Keynote"
 		else
-			tell application "Keynote" to activate
+			set userChoice to button returned of (display dialog "Deck is ready (" & slidesAdded & " slides). What would you like to do?" buttons {"Open in Keynote", "Save .pptx", "Save .key"} default button "Save .key" with title "Send to Keynote")
+			if userChoice is "Save .key" then
+				set saveFile to choose file name with prompt "Save Keynote deck as:" default name "Archicad_Deck.key"
+				set savePosix to POSIX path of saveFile
+				if savePosix does not end with ".key" then
+					set savePosix to savePosix & ".key"
+				end if
+				set saveRef to POSIX file savePosix
+				tell application "Keynote"
+					save newDoc in saveRef
+					try
+						close newDoc saving no
+					end try
+				end tell
+				display dialog "Saved Keynote deck to:" & return & savePosix buttons {"OK"} default button "OK" with title "Send to Keynote"
+			else if userChoice is "Save .pptx" then
+				set saveFile to choose file name with prompt "Save PowerPoint deck as:" default name "Archicad_Deck.pptx"
+				set savePosix to POSIX path of saveFile
+				if savePosix does not end with ".pptx" then
+					set savePosix to savePosix & ".pptx"
+				end if
+				set saveRef to POSIX file savePosix
+				tell application "Keynote"
+					export newDoc to saveRef as Microsoft PowerPoint
+					try
+						close newDoc saving no
+					end try
+				end tell
+				display dialog "Saved PowerPoint deck to:" & return & savePosix buttons {"OK"} default button "OK" with title "Send to Keynote"
+			else
+				tell application "Keynote" to activate
+			end if
 		end if
 	end if
 end processPdfFolderPath
