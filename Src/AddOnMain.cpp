@@ -408,23 +408,19 @@ static GSErrCode RegisterSingleDeckFormat (
 #endif
 }
 
-static GSErrCode InstallDeckFormatHandlers (const char* mimeType, SaveWithOptionProc* saveProc)
+static GSErrCode InstallDeckFormatHandlers (const char* mimeType, SaveProc* saveProc)
 {
 #if defined(ServerMainVers_2700)
-	GSErrCode err = ACAPI_AddOnIntegration_InstallPublisherSaveWithOptionMethod (mimeType, saveProc);
+	GSErrCode err = ACAPI_AddOnIntegration_InstallPublisherSaveMethod (mimeType, saveProc);
 	if (err != NoError) return err;
 	err = ACAPI_AddOnIntegration_InstallPublisherSaveOption (mimeType, PublishSaveOptionNoop);
-	if (err != NoError) return err;
-	err = ACAPI_AddOnIntegration_InstallPublisherSaveInitialOption (mimeType, PublishSaveOptionNoop);
 	if (err != NoError) return err;
 	err = ACAPI_AddOnIntegration_InstallPublisherFormatInfoGetter (mimeType, PublishFormatInfoGetter);
 	return err;
 #else
-	GSErrCode err = ACAPI_Install_PublisherSaveWithOptionMethod (mimeType, saveProc);
+	GSErrCode err = ACAPI_Install_PublisherSaveMethod (mimeType, saveProc);
 	if (err != NoError) return err;
 	err = ACAPI_Install_PublisherSaveOption (mimeType, PublishSaveOptionNoop);
-	if (err != NoError) return err;
-	err = ACAPI_Install_PublisherSaveInitialOption (mimeType, PublishSaveOptionNoop);
 	return err;
 #endif
 }
