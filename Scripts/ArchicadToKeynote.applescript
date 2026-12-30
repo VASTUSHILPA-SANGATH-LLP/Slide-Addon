@@ -1,5 +1,6 @@
 -- ArchicadToKeynote.applescript
--- Converts a folder of published Archicad PDFs into an editable Keynote presentation.
+-- Converts a folder of published Archicad PDFs or high-res images (PNG/JPG/TIFF)
+-- into an editable Keynote (.key) or PowerPoint (.pptx) presentation.
 -- Zero external dependencies (no Python / Xcode Command Line Tools required).
 
 on run argv
@@ -42,53 +43,31 @@ on processPdfFolderPath(folderPosix)
 		set folderPosix to text 1 thru -2 of folderPosix
 	end if
 	
-	set pdfListText to do shell script "/usr/bin/find " & quoted form of folderPosix & " -type f -iname '*.pdf' ! -name '.*' | /usr/bin/sed 's://*:/:g' | /usr/bin/sort -f"
+	set mediaListText to do shell script "/usr/bin/find " & quoted form of folderPosix & " -type f \\( -iname '*.pdf' -o -iname '*.png' -o -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.tif' -o -iname '*.tiff' \\) ! -name '.*' ! -path '*/_keynote_*' | /usr/bin/sed 's://*:/:g' | /usr/bin/sort -f"
 	
-	if pdfListText is "" then
-		error "No PDF files were found in: " & folderPosix
+	if mediaListText is "" then
+		error "No PDF or image files were found in: " & folderPosix
 	end if
 	
 	-- `paragraphs of` handles CR (\r) returned by `do shell script`, LF (\n), and CRLF (\r\n).
-	set rawLines to paragraphs of pdfListText
+	set rawLines to paragraphs of mediaListText
 	
-	-- Pre-convert each PDF to a crisp, lossless high-res PNG via built-in macOS `sips`
-	-- (4096px max edge -> sharp thin CAD lines and text with zero JPEG blur).
-	-- Falls back to the original PDF if `sips` fails on any sheet.
-	set pngDir to folderPosix & "/_keynote_png"
-	do shell script "/bin/mkdir -p " & quoted form of pngDir
-	
+	-- Place the original published files directly into Keynote (no `sips` rasterization!).
+	-- macOS `sips` rasterizes PDFs at 72 DPI before scaling, which blurs thin CAD lines.
+	-- Direct PDF preserves infinite vector sharpness; direct PNG/JPG/TIFF keeps Archicad's native DPI.
 	set pdfItems to {}
-	set usedNames to {}
 	repeat with lineItem in rawLines
 		set pStr to lineItem as text
 		if pStr starts with "/" then
-			set pdfBaseName to my basenameWithoutPdf(pStr)
-			if pdfBaseName is "" then set pdfBaseName to "sheet"
-			set outName to pdfBaseName
-			set dupIdx to 2
-			repeat while usedNames contains outName
-				set outName to pdfBaseName & "_" & dupIdx
-				set dupIdx to dupIdx + 1
-			end repeat
-			set end of usedNames to outName
-			set pngPath to pngDir & "/" & outName & ".png"
-			set chosenPath to pStr
 			try
-				do shell script "/usr/bin/sips -s format png -Z 4096 " & quoted form of pStr & " --out " & quoted form of pngPath & " >/dev/null 2>&1"
-				set checkOk to do shell script "test -s " & quoted form of pngPath & " && echo OK || echo NO"
-				if checkOk is "OK" then
-					set chosenPath to pngPath
-				end if
-			end try
-			try
-				set mediaAlias to (POSIX file chosenPath) as alias
+				set mediaAlias to (POSIX file pStr) as alias
 				set end of pdfItems to mediaAlias
 			end try
 		end if
 	end repeat
 	
 	if (count of pdfItems) is 0 then
-		error "Could not access any PDF files in: " & folderPosix
+		error "Could not access any PDF or image files in: " & folderPosix
 	end if
 	
 	tell application "Keynote"
@@ -181,8 +160,8 @@ on processPdfFolderPath(folderPosix)
 	end tell
 	
 	if slidesAdded > 0 then
-		set userChoice to button returned of (display dialog "Keynote deck is ready (" & slidesAdded & " slides). Do you want to save the .key file or open it in Keynote?" buttons {"Open in Keynote", "Save .key File"} default button "Save .key File" with title "Send to Keynote")
-		if userChoice is "Save .key File" then
+		set userChoice to button returned of (display dialog "Deck is ready (" & slidesAdded & " slides). What would you like to do?" buttons {"Open in Keynote", "Save .pptx", "Save .key"} default button "Save .key" with title "Send to Keynote")
+		if userChoice is "Save .key" then
 			set saveFile to choose file name with prompt "Save Keynote deck as:" default name "Archicad_Deck.key"
 			set savePosix to POSIX path of saveFile
 			if savePosix does not end with ".key" then
@@ -196,6 +175,20 @@ on processPdfFolderPath(folderPosix)
 				end try
 			end tell
 			display dialog "Saved Keynote deck to:" & return & savePosix buttons {"OK"} default button "OK" with title "Send to Keynote"
+		else if userChoice is "Save .pptx" then
+			set saveFile to choose file name with prompt "Save PowerPoint deck as:" default name "Archicad_Deck.pptx"
+			set savePosix to POSIX path of saveFile
+			if savePosix does not end with ".pptx" then
+				set savePosix to savePosix & ".pptx"
+			end if
+			set saveRef to POSIX file savePosix
+			tell application "Keynote"
+				export newDoc to saveRef as Microsoft PowerPoint
+				try
+					close newDoc saving no
+				end try
+			end tell
+			display dialog "Saved PowerPoint deck to:" & return & savePosix buttons {"OK"} default button "OK" with title "Send to Keynote"
 		else
 			tell application "Keynote" to activate
 		end if
