@@ -470,11 +470,12 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 	}
 
 	if (totalDecksBuilt > 0) {
+		const std::string popupBody = "All slides were combined into one file:\n\n" + summaryLines;
 		DGAlert (
 			DG_INFORMATION,
 			GS::UniString ("Slide Addon"),
 			GS::UniString ("Slide deck ready."),
-			Utf8ToUniString (summaryLines.c_str ()),
+			Utf8ToUniString (popupBody.c_str ()),
 			GS::UniString ("OK")
 		);
 	}
@@ -517,13 +518,22 @@ static GSErrCode PublishDeckCommon (
 		return dbErr != NoError ? dbErr : Error;
 	}
 
-	// Write a tiny placeholder file so Archicad Publisher marks the row "Saved" instead of "Failed";
-	// DeckExportModulCommandProc removes it right after building the single combined deck.
+	// Write a 2 KB placeholder file so Archicad Publisher marks the row "Saved" instead of "Failed"
+	// (a 1-byte file can display as 0 KB / fail Publisher's check); DeckExportModulCommandProc removes it
+	// right after building the single combined deck.
+	bool phOk = false;
 	FILE* ph = std::fopen (target.c_str (), "wb");
 	if (ph != nullptr) {
-		const char marker = ' ';
-		std::fwrite (&marker, 1, 1, ph);
+		static const char kPlaceholder[2048] = {0};
+		const size_t written = std::fwrite (kPlaceholder, 1, sizeof (kPlaceholder), ph);
 		std::fclose (ph);
+		phOk = (written == sizeof (kPlaceholder));
+	}
+	{
+		char phLog[256] = {0};
+		std::snprintf (phLog, sizeof (phLog), "queue: placeholder ok=%d bytes=%zu",
+			phOk ? 1 : 0, phOk ? static_cast<size_t> (2048) : static_cast<size_t> (0));
+		AppendPublishLog (phLog);
 	}
 
 	// Find or create batch keyed by (parentDir, formatExt)
@@ -577,6 +587,9 @@ static GSErrCode PublishDeckCommon (
 		AppendPublishLog (schedMsg);
 	}
 
+	if (reportStr != nullptr) {
+		*reportStr = GS::UniString ();
+	}
 	return NoError;
 }
 
