@@ -256,19 +256,24 @@ static int64_t NowMs ()
 	).count ();
 }
 
-static void AppendPublishLog (const char* fmt, API_SaveMethod method, const char* path, int itemIndex)
+static void AppendPublishLog (const char* line)
 {
 	const std::string logPath = GetTempRootDir () + PathSep () + "publish_debug.log";
 	FILE* fp = std::fopen (logPath.c_str (), "a");
 	if (fp == nullptr)
 		return;
-	std::fprintf (fp, "%lld\tfmt=%s\tmethod=%d\tidx=%d\tpath=%s\n",
-		static_cast<long long> (NowMs ()),
-		fmt,
-		static_cast<int> (method),
-		itemIndex,
-		path != nullptr ? path : "(null)");
+	std::fprintf (fp, "%lld\t%s\n", static_cast<long long> (NowMs ()), line != nullptr ? line : "");
 	std::fclose (fp);
+}
+
+static std::string GetParentDir (const std::string& filePath)
+{
+	const size_t pos = filePath.find_last_of ("/\\");
+	if (pos == std::string::npos)
+		return ".";
+	if (pos == 0)
+		return filePath.substr (0, 1);
+	return filePath.substr (0, pos);
 }
 
 static GSErrCode ExportCurrentToHiddenPdf (const std::string& pdfPath)
@@ -278,13 +283,39 @@ static GSErrCode ExportCurrentToHiddenPdf (const std::string& pdfPath)
 	IO::Location pdfLoc (Utf8ToUniString (pdfPath.c_str ()));
 	fsp.file = &pdfLoc;
 
+	// Attempt 1: let Archicad use the layout's native sheet size
+#if defined(ServerMainVers_2700)
+	GSErrCode err = ACAPI_ProjectOperation_Save (&fsp);
+#else
+	GSErrCode err = ACAPI_Automate (APIDo_SaveID, &fsp, nullptr);
+#endif
+	if (err == NoError) {
+		AppendPublishLog ("savePdf attempt1 (native size) OK");
+		return NoError;
+	}
+
+	char msg1[256] = {0};
+	std::snprintf (msg1, sizeof (msg1), "savePdf attempt1 failed err=%d (0x%X)", static_cast<int> (err), static_cast<unsigned int> (err));
+	AppendPublishLog (msg1);
+
+	// Attempt 2: explicit valid A2 landscape dimensions (zero sizeX/sizeY causes APIERR_BADPARS)
 	API_SavePars_Pdf pdfPars = {};
+	pdfPars.sizeX = 594.0f;
+	pdfPars.sizeY = 420.0f;
+	pdfPars.leftMargin = 0.0f;
+	pdfPars.topMargin = 0.0f;
+	pdfPars.rightMargin = 0.0f;
+	pdfPars.bottomMargin = 0.0f;
 
 #if defined(ServerMainVers_2700)
-	return ACAPI_ProjectOperation_Save (&fsp, &pdfPars);
+	err = ACAPI_ProjectOperation_Save (&fsp, &pdfPars);
 #else
-	return ACAPI_Automate (APIDo_SaveID, &fsp, &pdfPars);
+	err = ACAPI_Automate (APIDo_SaveID, &fsp, &pdfPars);
 #endif
+	char msg2[256] = {0};
+	std::snprintf (msg2, sizeof (msg2), "savePdf attempt2 (A2) err=%d (0x%X)", static_cast<int> (err), static_cast<unsigned int> (err));
+	AppendPublishLog (msg2);
+	return err;
 }
 
 static GSErrCode PublishDeckCommon (
@@ -302,8 +333,10 @@ static GSErrCode PublishDeckCommon (
 
 	const int64_t now = NowMs ();
 	const std::string target (path);
-	if (g_pubSession.targetPath != target || g_pubSession.sessionFolder.empty () || (now - g_pubSession.lastMs) > 15000) {
-		g_pubSession.targetPath = target;
+	const std::string parentDir = GetParentDir (target);
+	// Group all layouts published into the same folder within 60 seconds into ONE deck
+	if (g_pubSession.targetPath != parentDir || g_pubSession.sessionFolder.empty () || (now - g_pubSession.lastMs) > 60000) {
+		g_pubSession.targetPath = parentDir;
 		g_pubSession.sessionFolder = GetTempRootDir () + PathSep () + "pub_" + std::to_string (now);
 		EnsureDirExists (g_pubSession.sessionFolder);
 		g_pubSession.itemIndex = 0;
@@ -311,7 +344,16 @@ static GSErrCode PublishDeckCommon (
 	g_pubSession.lastMs = now;
 	g_pubSession.itemIndex += 1;
 
-	AppendPublishLog (formatExt, method, path, g_pubSession.itemIndex);
+	const std::string outDeckPath = parentDir + PathSep () + "Archicad_Deck." + formatExt;
+
+	char logLine[1024] = {0};
+	std::snprintf (logLine, sizeof (logLine), "fmt=%s\tmethod=%d\tidx=%d\tpath=%s\tout=%s",
+		formatExt,
+		static_cast<int> (method),
+		g_pubSession.itemIndex,
+		path,
+		outDeckPath.c_str ());
+	AppendPublishLog (logLine);
 
 	char nameBuf[32] = {0};
 	std::snprintf (nameBuf, sizeof (nameBuf), "%04d.pdf", g_pubSession.itemIndex);
@@ -320,7 +362,10 @@ static GSErrCode PublishDeckCommon (
 	GSErrCode saveErr = ExportCurrentToHiddenPdf (pdfPath);
 	if (saveErr != NoError) {
 		if (reportStr != nullptr) {
-			*reportStr = GS::UniString ("Could not export layout for slide deck.");
+			char errText[256] = {0};
+			std::snprintf (errText, sizeof (errText), "Could not export layout as PDF (code %d / 0x%X).",
+				static_cast<int> (saveErr), static_cast<unsigned int> (saveErr));
+			*reportStr = GS::UniString (errText);
 		}
 		return saveErr;
 	}
@@ -329,13 +374,16 @@ static GSErrCode PublishDeckCommon (
 	char errBuf[2048] = {0};
 	int32_t rc = shilp_deck_export_silent (
 		g_pubSession.sessionFolder.c_str (),
-		path,
+		outDeckPath.c_str (),
 		formatExt,
 		resDirUtf8.empty () ? nullptr : resDirUtf8.c_str (),
 		errBuf,
 		sizeof (errBuf)
 	);
 	if (rc != 0) {
+		char buildErr[2200] = {0};
+		std::snprintf (buildErr, sizeof (buildErr), "build failed rc=%d msg=%s", rc, errBuf);
+		AppendPublishLog (buildErr);
 		if (reportStr != nullptr) {
 			*reportStr = errBuf[0] != '\0'
 				? Utf8ToUniString (errBuf)
