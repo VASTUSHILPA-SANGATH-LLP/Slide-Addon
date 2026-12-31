@@ -253,10 +253,11 @@ struct PendingBatch {
 	std::string               parentDir;
 	std::string               formatExt;
 	std::vector<PendingSlide> items;
-	bool                      scheduled = false;
+	std::vector<std::string>  placeholderPaths;
 };
 
-static PendingBatch g_pendingBatch;
+static std::vector<PendingBatch> g_pendingBatches;
+static bool                      g_exportScheduled = false;
 
 static int64_t NowMs ()
 {
@@ -363,96 +364,122 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 	(void)resultData;
 	(void)silentMode;
 
-	PendingBatch batch;
-	batch.parentDir = g_pendingBatch.parentDir;
-	batch.formatExt = g_pendingBatch.formatExt;
-	batch.items.swap (g_pendingBatch.items);
-	g_pendingBatch.scheduled = false;
-	g_pendingBatch.parentDir.clear ();
-	g_pendingBatch.formatExt.clear ();
+	std::vector<PendingBatch> batches;
+	batches.swap (g_pendingBatches);
+	g_exportScheduled = false;
 
-	if (batch.items.empty ()) {
+	if (batches.empty ()) {
 		AppendPublishLog ("deferred: empty batch");
 		return NoError;
 	}
 
-	const std::string sessionFolder = GetTempRootDir () + PathSep () + "pub_" + std::to_string (NowMs ());
-	EnsureDirExists (sessionFolder);
-	const std::string outDeckPath = batch.parentDir + PathSep () + "Archicad_Deck." + batch.formatExt;
-
-	char startLine[1024] = {0};
-	std::snprintf (startLine, sizeof (startLine), "deferred: start count=%zu out=%s",
-		batch.items.size (), outDeckPath.c_str ());
-	AppendPublishLog (startLine);
-
 	API_WindowInfo origWin = {};
 	const bool haveOrigWin = (GetActiveDatabaseInfo (origWin) == NoError && origWin.typeID != API_ZombieWindowID);
 
-	int exportedCount = 0;
-	for (size_t i = 0; i < batch.items.size (); ++i) {
-		const PendingSlide& slide = batch.items[i];
-		GSErrCode swErr = SwitchToWindow (slide.dbInfo);
-		char swMsg[256] = {0};
-		std::snprintf (swMsg, sizeof (swMsg), "deferred: item %zu switch err=%d", i + 1, static_cast<int> (swErr));
-		AppendPublishLog (swMsg);
-		if (swErr != NoError) {
+	std::string summaryLines;
+	int totalDecksBuilt = 0;
+
+	for (size_t b = 0; b < batches.size (); ++b) {
+		const PendingBatch& batch = batches[b];
+		if (batch.items.empty ()) {
 			continue;
 		}
 
-		char nameBuf[32] = {0};
-		std::snprintf (nameBuf, sizeof (nameBuf), "%04zu.pdf", i + 1);
-		const std::string pdfPath = sessionFolder + PathSep () + nameBuf;
-
-		GSErrCode saveErr = ExportCurrentToHiddenPdf (pdfPath);
-		if (saveErr == NoError) {
-			exportedCount += 1;
+		// Remove the temporary placeholders created so Publisher showed "Saved" instead of "Failed"
+		for (size_t p = 0; p < batch.placeholderPaths.size (); ++p) {
+			std::remove (batch.placeholderPaths[p].c_str ());
 		}
+
+		const std::string sessionFolder = GetTempRootDir () + PathSep () + "pub_" + std::to_string (NowMs ()) + "_" + std::to_string (b);
+		EnsureDirExists (sessionFolder);
+		const std::string outDeckPath = batch.parentDir + PathSep () + "Archicad_Deck." + batch.formatExt;
+
+		char startLine[1024] = {0};
+		std::snprintf (startLine, sizeof (startLine), "deferred: batch %zu start count=%zu out=%s",
+			b + 1, batch.items.size (), outDeckPath.c_str ());
+		AppendPublishLog (startLine);
+
+		int exportedCount = 0;
+		for (size_t i = 0; i < batch.items.size (); ++i) {
+			const PendingSlide& slide = batch.items[i];
+			GSErrCode swErr = SwitchToWindow (slide.dbInfo);
+			char swMsg[256] = {0};
+			std::snprintf (swMsg, sizeof (swMsg), "deferred: item %zu switch err=%d", i + 1, static_cast<int> (swErr));
+			AppendPublishLog (swMsg);
+			if (swErr != NoError) {
+				continue;
+			}
+
+			char nameBuf[32] = {0};
+			std::snprintf (nameBuf, sizeof (nameBuf), "%04zu.pdf", i + 1);
+			const std::string pdfPath = sessionFolder + PathSep () + nameBuf;
+
+			GSErrCode saveErr = ExportCurrentToHiddenPdf (pdfPath);
+			if (saveErr == NoError) {
+				exportedCount += 1;
+			}
+		}
+
+		if (exportedCount == 0) {
+			AppendPublishLog ("deferred: 0 slides exported");
+			DGAlert (
+				DG_ERROR,
+				GS::UniString ("Slide Addon"),
+				GS::UniString ("Could not export layouts for the slide deck."),
+				GS::UniString ("Check publish_debug.log in your temp folder for the exact error code."),
+				GS::UniString ("OK")
+			);
+			continue;
+		}
+
+		const std::string resDirUtf8 = GetBundleResourcesDir ();
+		char errBuf[2048] = {0};
+		int32_t rc = shilp_deck_export_silent (
+			sessionFolder.c_str (),
+			outDeckPath.c_str (),
+			batch.formatExt.c_str (),
+			resDirUtf8.empty () ? nullptr : resDirUtf8.c_str (),
+			errBuf,
+			sizeof (errBuf)
+		);
+		if (rc != 0) {
+			char buildErr[2200] = {0};
+			std::snprintf (buildErr, sizeof (buildErr), "deferred: build failed rc=%d msg=%s", rc, errBuf);
+			AppendPublishLog (buildErr);
+			DGAlert (
+				DG_ERROR,
+				GS::UniString ("Slide Addon"),
+				GS::UniString ("Could not build the slide deck."),
+				errBuf[0] != '\0' ? Utf8ToUniString (errBuf) : GS::UniString ("Unknown error."),
+				GS::UniString ("OK")
+			);
+			continue;
+		}
+
+		char doneMsg[1024] = {0};
+		std::snprintf (doneMsg, sizeof (doneMsg), "deferred: SUCCESS slides=%d out=%s", exportedCount, outDeckPath.c_str ());
+		AppendPublishLog (doneMsg);
+
+		totalDecksBuilt += 1;
+		if (!summaryLines.empty ()) summaryLines += "\n";
+		summaryLines += outDeckPath + " (" + std::to_string (exportedCount) + " slides)";
 	}
 
 	if (haveOrigWin) {
 		(void)SwitchToWindow (origWin);
 	}
 
-	if (exportedCount == 0) {
-		AppendPublishLog ("deferred: 0 slides exported");
+	if (totalDecksBuilt > 0) {
 		DGAlert (
-			DG_ERROR,
+			DG_INFORMATION,
 			GS::UniString ("Slide Addon"),
-			GS::UniString ("Could not export layouts for the slide deck."),
-			GS::UniString ("Check publish_debug.log in your temp folder for the exact error code."),
+			GS::UniString ("Slide deck ready."),
+			Utf8ToUniString (summaryLines.c_str ()),
 			GS::UniString ("OK")
 		);
-		return Error;
 	}
 
-	const std::string resDirUtf8 = GetBundleResourcesDir ();
-	char errBuf[2048] = {0};
-	int32_t rc = shilp_deck_export_silent (
-		sessionFolder.c_str (),
-		outDeckPath.c_str (),
-		batch.formatExt.c_str (),
-		resDirUtf8.empty () ? nullptr : resDirUtf8.c_str (),
-		errBuf,
-		sizeof (errBuf)
-	);
-	if (rc != 0) {
-		char buildErr[2200] = {0};
-		std::snprintf (buildErr, sizeof (buildErr), "deferred: build failed rc=%d msg=%s", rc, errBuf);
-		AppendPublishLog (buildErr);
-		DGAlert (
-			DG_ERROR,
-			GS::UniString ("Slide Addon"),
-			GS::UniString ("Could not build the slide deck."),
-			errBuf[0] != '\0' ? Utf8ToUniString (errBuf) : GS::UniString ("Unknown error."),
-			GS::UniString ("OK")
-		);
-		return Error;
-	}
-
-	char doneMsg[1024] = {0};
-	std::snprintf (doneMsg, sizeof (doneMsg), "deferred: SUCCESS slides=%d out=%s", exportedCount, outDeckPath.c_str ());
-	AppendPublishLog (doneMsg);
-	return NoError;
+	return totalDecksBuilt > 0 ? NoError : Error;
 }
 
 static GSErrCode PublishDeckCommon (
@@ -490,16 +517,38 @@ static GSErrCode PublishDeckCommon (
 		return dbErr != NoError ? dbErr : Error;
 	}
 
-	if (g_pendingBatch.items.empty ()) {
-		g_pendingBatch.parentDir = parentDir;
-		g_pendingBatch.formatExt = formatExt;
+	// Write a tiny placeholder file so Archicad Publisher marks the row "Saved" instead of "Failed";
+	// DeckExportModulCommandProc removes it right after building the single combined deck.
+	FILE* ph = std::fopen (target.c_str (), "wb");
+	if (ph != nullptr) {
+		const char marker = ' ';
+		std::fwrite (&marker, 1, 1, ph);
+		std::fclose (ph);
 	}
 
-	// Avoid duplicating the same layout if published twice in the same batch
+	// Find or create batch keyed by (parentDir, formatExt)
+	PendingBatch* batch = nullptr;
+	for (size_t i = 0; i < g_pendingBatches.size (); ++i) {
+		if (g_pendingBatches[i].parentDir == parentDir &&
+			g_pendingBatches[i].formatExt == formatExt) {
+			batch = &g_pendingBatches[i];
+			break;
+		}
+	}
+	if (batch == nullptr) {
+		PendingBatch nb;
+		nb.parentDir = parentDir;
+		nb.formatExt = formatExt;
+		g_pendingBatches.push_back (nb);
+		batch = &g_pendingBatches.back ();
+	}
+
+	batch->placeholderPaths.push_back (target);
+
 	bool alreadyQueued = false;
-	for (size_t i = 0; i < g_pendingBatch.items.size (); ++i) {
-		if (g_pendingBatch.items[i].dbInfo.databaseUnId.elemSetId == curDb.databaseUnId.elemSetId &&
-			g_pendingBatch.items[i].dbInfo.typeID == curDb.typeID) {
+	for (size_t i = 0; i < batch->items.size (); ++i) {
+		if (batch->items[i].dbInfo.databaseUnId.elemSetId == curDb.databaseUnId.elemSetId &&
+			batch->items[i].dbInfo.typeID == curDb.typeID) {
 			alreadyQueued = true;
 			break;
 		}
@@ -508,11 +557,11 @@ static GSErrCode PublishDeckCommon (
 		PendingSlide slide;
 		slide.dbInfo = curDb;
 		slide.layoutPath = target;
-		g_pendingBatch.items.push_back (slide);
+		batch->items.push_back (slide);
 	}
 
-	if (!g_pendingBatch.scheduled) {
-		g_pendingBatch.scheduled = true;
+	if (!g_exportScheduled) {
+		g_exportScheduled = true;
 		API_ModulID selfId = {};
 		selfId.developerID = 1148283748u;
 		selfId.localID     = 3290848183u;

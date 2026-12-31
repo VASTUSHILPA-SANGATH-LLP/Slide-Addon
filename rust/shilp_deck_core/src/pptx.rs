@@ -9,11 +9,7 @@ use crate::pdf_render::RenderedSlide;
 // 16:9 widescreen slide in EMUs (13.333 in x 7.5 in)
 const SLIDE_W_EMU: i64 = 12_192_000;
 const SLIDE_H_EMU: i64 = 6_858_000;
-const MARGIN_X_EMU: i64 = 365_760; // 0.4 in
-const TITLE_Y_EMU: i64 = 182_880; // 0.2 in
-const TITLE_H_EMU: i64 = 457_200; // 0.5 in
-const CONTENT_TOP_EMU: i64 = 731_520; // 0.8 in
-const CONTENT_BOTTOM_PAD_EMU: i64 = 274_320; // 0.3 in
+const MARGIN_EMU: i64 = 274_320; // 0.3 in uniform border
 
 pub fn write_editable_pptx(out_path: &Path, slides: &[RenderedSlide]) -> Result<(), String> {
     if let Some(parent) = out_path.parent() {
@@ -73,31 +69,21 @@ fn write_entry(
     Ok(())
 }
 
-fn escape_xml(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
 fn fit_image_box(img_w: u32, img_h: u32) -> (i64, i64, i64, i64) {
-    let max_w = (SLIDE_W_EMU - 2 * MARGIN_X_EMU) as f64;
-    let max_h = (SLIDE_H_EMU - CONTENT_TOP_EMU - CONTENT_BOTTOM_PAD_EMU) as f64;
+    let max_w = (SLIDE_W_EMU - 2 * MARGIN_EMU) as f64;
+    let max_h = (SLIDE_H_EMU - 2 * MARGIN_EMU) as f64;
     let w = (img_w.max(1)) as f64;
     let h = (img_h.max(1)) as f64;
     let ratio = (max_w / w).min(max_h / h);
     let placed_w = (w * ratio).round() as i64;
     let placed_h = (h * ratio).round() as i64;
     let x = (SLIDE_W_EMU - placed_w) / 2;
-    let y = CONTENT_TOP_EMU + ((max_h as i64 - placed_h) / 2);
+    let y = (SLIDE_H_EMU - placed_h) / 2;
     (x, y, placed_w, placed_h)
 }
 
 fn slide_xml(slide: &RenderedSlide) -> Vec<u8> {
     let (x, y, cx, cy) = fit_image_box(slide.width_px, slide.height_px);
-    let title = escape_xml(&slide.title);
-    let title_w = SLIDE_W_EMU - 2 * MARGIN_X_EMU;
     format!(
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">
@@ -111,31 +97,9 @@ fn slide_xml(slide: &RenderedSlide) -> Vec<u8> {
       <p:grpSpPr>
         <a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm>
       </p:grpSpPr>
-      <p:sp>
-        <p:nvSpPr>
-          <p:cNvPr id="2" name="Slide Title"/>
-          <p:cNvSpPr txBox="1"/>
-          <p:nvPr/>
-        </p:nvSpPr>
-        <p:spPr>
-          <a:xfrm><a:off x="{MARGIN_X_EMU}" y="{TITLE_Y_EMU}"/><a:ext cx="{title_w}" cy="{TITLE_H_EMU}"/></a:xfrm>
-          <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
-          <a:noFill/>
-        </p:spPr>
-        <p:txBody>
-          <a:bodyPr wrap="square" anchor="ctr"/>
-          <a:lstStyle/>
-          <a:p>
-            <a:r>
-              <a:rPr lang="en-US" sz="1800" b="1" dirty="0"><a:solidFill><a:srgbClr val="1D1D1F"/></a:solidFill></a:rPr>
-              <a:t>{title}</a:t>
-            </a:r>
-          </a:p>
-        </p:txBody>
-      </p:sp>
       <p:pic>
         <p:nvPicPr>
-          <p:cNvPr id="3" name="Archicad Drawing"/>
+          <p:cNvPr id="2" name="Archicad Drawing"/>
           <p:cNvPicPr/>
           <p:nvPr/>
         </p:nvPicPr>

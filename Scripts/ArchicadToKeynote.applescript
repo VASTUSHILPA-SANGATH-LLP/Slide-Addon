@@ -79,7 +79,9 @@ on processPdfFolderPath(folderPosix, outDeckPosix, outFormat)
 	end if
 	
 	tell application "Keynote"
-		activate
+		if outDeckPosix is "" then
+			activate
+		end if
 		set newDoc to missing value
 		try
 			set newDoc to make new document with properties {document theme:theme "Basic White", width:1920, height:1080}
