@@ -9,13 +9,71 @@ on:
 permissions:
   contents: write
 
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  build-matrix:
-    runs-on: ${{ matrix.os-type }}
+  build-windows:
+    runs-on: windows-2022
     strategy:
       fail-fast: false
       matrix:
-        os-type: [ windows-2022, macos-15 ]
+        ac-version: [ 25, 26, 27, 28, 29 ]
+
+    steps:
+      - name: Checkout repository with submodules
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Build and package Add-On
+        run: |
+          python Tools/BuildAddOn.py --configFile config.json --acVersion ${{ matrix.ac-version }} --buildConfig RelWithDebInfo --package
+
+      - name: Package EasyInstall zip
+        run: |
+          AC_VER="${{ matrix.ac-version }}"
+          OUT_DIR="dist/SendToKeynote-AC${AC_VER}-Win-EasyInstall"
+          mkdir -p "$OUT_DIR"
+          APX_PATH=$(find Build -name 'SendToKeynote.apx' -type f | head -n 1)
+          test -n "$APX_PATH"
+          cp "$APX_PATH" "$OUT_DIR/SendToKeynote.apx"
+          cp "installer/win/Install SendToKeynote.bat" "$OUT_DIR/Install SendToKeynote.bat"
+          printf "%s\n" "$AC_VER" > "$OUT_DIR/ac_version.txt"
+          cat > "$OUT_DIR/README.txt" <<EOF
+          Send to Keynote - Archicad ${AC_VER} (Windows)
+          ---------------------------------------------
+          1. Close Archicad ${AC_VER}.
+          2. Double-click 'Install SendToKeynote.bat' (or right-click -> Run as administrator).
+          3. Reopen Archicad ${AC_VER}.
+          EOF
+          python -c "import shutil; shutil.make_archive('dist/SendToKeynote-AC${AC_VER}-Win-EasyInstall', 'zip', '$OUT_DIR')"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-AC${{ matrix.ac-version }}-Win
+          path: dist/SendToKeynote-AC${{ matrix.ac-version }}-Win-EasyInstall.zip
+
+  build-macos:
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
         ac-version: [ 25, 26, 27, 28, 29 ]
 
     steps:
@@ -32,7 +90,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.os-type == 'macos-15' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
         with:
@@ -42,21 +100,36 @@ jobs:
         run: |
           python Tools/BuildAddOn.py --configFile config.json --acVersion ${{ matrix.ac-version }} --buildConfig RelWithDebInfo --package
 
-      - name: Collect release zip
+      - name: Package EasyInstall zip
         run: |
-          mkdir -p dist
-          PKG_DIR=$(find Build -type d -name Package | head -n 1)
-          OS_LABEL=$([ "${{ matrix.os-type }}" = "macos-15" ] && echo "macOS" || echo "Windows")
-          (cd "$PKG_DIR" && zip -r "${GITHUB_WORKSPACE}/dist/SendToKeynote-AC${{ matrix.ac-version }}-${OS_LABEL}.zip" .)
+          AC_VER="${{ matrix.ac-version }}"
+          OUT_DIR="dist/SendToKeynote-AC${AC_VER}-Mac-EasyInstall"
+          mkdir -p "$OUT_DIR"
+          BUNDLE_PATH=$(find Build -name 'SendToKeynote.bundle' -type d | head -n 1)
+          test -n "$BUNDLE_PATH"
+          cp -R "$BUNDLE_PATH" "$OUT_DIR/SendToKeynote.bundle"
+          cp "installer/mac/Install SendToKeynote.command" "$OUT_DIR/Install SendToKeynote.command"
+          chmod +x "$OUT_DIR/Install SendToKeynote.command"
+          chmod +x "$OUT_DIR/SendToKeynote.bundle/Contents/MacOS/SendToKeynote"
+          printf "%s\n" "$AC_VER" > "$OUT_DIR/ac_version.txt"
+          cat > "$OUT_DIR/README.txt" <<EOF
+          Send to Keynote - Archicad ${AC_VER} (Mac)
+          -----------------------------------------
+          1. Quit Archicad ${AC_VER} completely (Cmd + Q).
+          2. Right-click 'Install SendToKeynote.command' -> Open -> click Open.
+             (Automatically removes any older version and installs the new one.)
+          3. Press Enter when it says Done, then reopen Archicad ${AC_VER}.
+          EOF
+          (cd "$OUT_DIR" && zip -r -y "../SendToKeynote-AC${AC_VER}-Mac-EasyInstall.zip" .)
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: release-AC${{ matrix.ac-version }}-${{ matrix.os-type }}
-          path: dist/*.zip
+          name: release-AC${{ matrix.ac-version }}-Mac
+          path: dist/SendToKeynote-AC${{ matrix.ac-version }}-Mac-EasyInstall.zip
 
   publish-release:
-    needs: build-matrix
+    needs: [ build-windows, build-macos ]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
@@ -71,10 +144,20 @@ jobs:
           files: artifacts/*.zip
           name: "Send to Keynote ${{ github.ref_name }}"
           body: |
-            Archicad Add-On builds for macOS (`.bundle` -> Keynote) and Windows (`.apx` -> editable `.pptx`) across Archicad 25–29.
+            One-click installers for Archicad 25–29 on macOS (`.key` and `.pptx`) and Windows (`.pptx`).
 
-            ### Install
-            1. Unzip the archive for your OS and Archicad version.
-            2. On **macOS**, clear quarantine once with `xattr -cr SendToKeynote.bundle`, then load it via **Options -> Add-On Manager** (or copy into `/Applications/GRAPHISOFT/Archicad <ver>/Add-Ons/`).
-            3. On **Windows**, load `SendToKeynote.apx` via **Options -> Add-On Manager** (or copy into your Archicad `Add-Ons` folder).
-            4. Create a Publisher Set named **`Keynote`** with your layouts set to **PDF**, then click **Options -> Send to Keynote...**.
+            ### Mac (no Terminal commands)
+            1. Download and unzip `SendToKeynote-AC<ver>-Mac-EasyInstall.zip`.
+            2. Quit Archicad (`Cmd + Q`).
+            3. Right-click `Install SendToKeynote.command` -> **Open** -> click **Open**.
+            4. Press Enter when done and reopen Archicad.
+
+            ### Windows (no command prompt)
+            1. Download and unzip `SendToKeynote-AC<ver>-Win-EasyInstall.zip`.
+            2. Close Archicad.
+            3. Double-click `Install SendToKeynote.bat` (or right-click -> **Run as administrator**).
+            4. Reopen Archicad.
+
+            ### Use
+            - **Archicad 26–29:** Open **Publisher**, select a folder of layouts, set **Format** to **`Keynote`** (Mac) or **`PowerPoint`** (Mac/Windows), and click **Publish**.
+            - **Archicad 25:** Create a Publisher Set named **`Keynote`** (PDF format), then click **Options -> Send to Keynote...**.
