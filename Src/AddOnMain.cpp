@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #if defined(_WIN32)
 #include <direct.h>
@@ -240,14 +241,22 @@ static const char* kMimePowerPoint = "application/vnd.sangath.powerpoint";
 static const char* kMimeKeynote = "application/vnd.sangath.keynote";
 #endif
 
-struct PublishSession {
-	std::string targetPath;
-	std::string sessionFolder;
-	int64_t     lastMs = 0;
-	int         itemIndex = 0;
+static const GSType kDeckExportCmdID  = 'DECK';
+static const Int32  kDeckExportCmdVer = 1;
+
+struct PendingSlide {
+	API_WindowInfo dbInfo;
+	std::string    layoutPath;
 };
 
-static PublishSession g_pubSession;
+struct PendingBatch {
+	std::string               parentDir;
+	std::string               formatExt;
+	std::vector<PendingSlide> items;
+	bool                      scheduled = false;
+};
+
+static PendingBatch g_pendingBatch;
 
 static int64_t NowMs ()
 {
@@ -276,6 +285,36 @@ static std::string GetParentDir (const std::string& filePath)
 	return filePath.substr (0, pos);
 }
 
+static GSErrCode GetActiveDatabaseInfo (API_WindowInfo& outInfo)
+{
+	outInfo = {};
+#if defined(ServerMainVers_2700)
+	GSErrCode err = ACAPI_Database_GetCurrentDatabase (&outInfo);
+	if (err != NoError || outInfo.typeID == API_ZombieWindowID) {
+		outInfo = {};
+		err = ACAPI_Window_GetCurrentWindow (&outInfo);
+	}
+	return err;
+#else
+	GSErrCode err = ACAPI_Database (APIDb_GetCurrentDatabaseID, &outInfo);
+	if (err != NoError || outInfo.typeID == API_ZombieWindowID) {
+		outInfo = {};
+		err = ACAPI_Database (APIDb_GetCurrentWindowID, &outInfo);
+	}
+	return err;
+#endif
+}
+
+static GSErrCode SwitchToWindow (const API_WindowInfo& winInfo)
+{
+	API_WindowInfo target = winInfo;
+#if defined(ServerMainVers_2700)
+	return ACAPI_Window_ChangeWindow (&target);
+#else
+	return ACAPI_Automate (APIDo_ChangeWindowID, &target, nullptr);
+#endif
+}
+
 static GSErrCode ExportCurrentToHiddenPdf (const std::string& pdfPath)
 {
 	API_FileSavePars fsp = {};
@@ -298,7 +337,7 @@ static GSErrCode ExportCurrentToHiddenPdf (const std::string& pdfPath)
 	std::snprintf (msg1, sizeof (msg1), "savePdf attempt1 failed err=%d (0x%X)", static_cast<int> (err), static_cast<unsigned int> (err));
 	AppendPublishLog (msg1);
 
-	// Attempt 2: explicit valid A2 landscape dimensions (zero sizeX/sizeY causes APIERR_BADPARS)
+	// Attempt 2: explicit valid A2 landscape dimensions
 	API_SavePars_Pdf pdfPars = {};
 	pdfPars.sizeX = 594.0f;
 	pdfPars.sizeY = 420.0f;
@@ -318,6 +357,104 @@ static GSErrCode ExportCurrentToHiddenPdf (const std::string& pdfPath)
 	return err;
 }
 
+static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, bool silentMode)
+{
+	(void)params;
+	(void)resultData;
+	(void)silentMode;
+
+	PendingBatch batch;
+	batch.parentDir = g_pendingBatch.parentDir;
+	batch.formatExt = g_pendingBatch.formatExt;
+	batch.items.swap (g_pendingBatch.items);
+	g_pendingBatch.scheduled = false;
+	g_pendingBatch.parentDir.clear ();
+	g_pendingBatch.formatExt.clear ();
+
+	if (batch.items.empty ()) {
+		AppendPublishLog ("deferred: empty batch");
+		return NoError;
+	}
+
+	const std::string sessionFolder = GetTempRootDir () + PathSep () + "pub_" + std::to_string (NowMs ());
+	EnsureDirExists (sessionFolder);
+	const std::string outDeckPath = batch.parentDir + PathSep () + "Archicad_Deck." + batch.formatExt;
+
+	char startLine[1024] = {0};
+	std::snprintf (startLine, sizeof (startLine), "deferred: start count=%zu out=%s",
+		batch.items.size (), outDeckPath.c_str ());
+	AppendPublishLog (startLine);
+
+	API_WindowInfo origWin = {};
+	const bool haveOrigWin = (GetActiveDatabaseInfo (origWin) == NoError && origWin.typeID != API_ZombieWindowID);
+
+	int exportedCount = 0;
+	for (size_t i = 0; i < batch.items.size (); ++i) {
+		const PendingSlide& slide = batch.items[i];
+		GSErrCode swErr = SwitchToWindow (slide.dbInfo);
+		char swMsg[256] = {0};
+		std::snprintf (swMsg, sizeof (swMsg), "deferred: item %zu switch err=%d", i + 1, static_cast<int> (swErr));
+		AppendPublishLog (swMsg);
+		if (swErr != NoError) {
+			continue;
+		}
+
+		char nameBuf[32] = {0};
+		std::snprintf (nameBuf, sizeof (nameBuf), "%04zu.pdf", i + 1);
+		const std::string pdfPath = sessionFolder + PathSep () + nameBuf;
+
+		GSErrCode saveErr = ExportCurrentToHiddenPdf (pdfPath);
+		if (saveErr == NoError) {
+			exportedCount += 1;
+		}
+	}
+
+	if (haveOrigWin) {
+		(void)SwitchToWindow (origWin);
+	}
+
+	if (exportedCount == 0) {
+		AppendPublishLog ("deferred: 0 slides exported");
+		DGAlert (
+			DG_ERROR,
+			GS::UniString ("Slide Addon"),
+			GS::UniString ("Could not export layouts for the slide deck."),
+			GS::UniString ("Check publish_debug.log in your temp folder for the exact error code."),
+			GS::UniString ("OK")
+		);
+		return Error;
+	}
+
+	const std::string resDirUtf8 = GetBundleResourcesDir ();
+	char errBuf[2048] = {0};
+	int32_t rc = shilp_deck_export_silent (
+		sessionFolder.c_str (),
+		outDeckPath.c_str (),
+		batch.formatExt.c_str (),
+		resDirUtf8.empty () ? nullptr : resDirUtf8.c_str (),
+		errBuf,
+		sizeof (errBuf)
+	);
+	if (rc != 0) {
+		char buildErr[2200] = {0};
+		std::snprintf (buildErr, sizeof (buildErr), "deferred: build failed rc=%d msg=%s", rc, errBuf);
+		AppendPublishLog (buildErr);
+		DGAlert (
+			DG_ERROR,
+			GS::UniString ("Slide Addon"),
+			GS::UniString ("Could not build the slide deck."),
+			errBuf[0] != '\0' ? Utf8ToUniString (errBuf) : GS::UniString ("Unknown error."),
+			GS::UniString ("OK")
+		);
+		return Error;
+	}
+
+	char doneMsg[1024] = {0};
+	std::snprintf (doneMsg, sizeof (doneMsg), "deferred: SUCCESS slides=%d out=%s", exportedCount, outDeckPath.c_str ());
+	AppendPublishLog (doneMsg);
+	return NoError;
+}
+
 static GSErrCode PublishDeckCommon (
 	const char* formatExt,
 	API_SaveMethod method,
@@ -331,65 +468,64 @@ static GSErrCode PublishDeckCommon (
 		return APIERR_BADPARS;
 	}
 
-	const int64_t now = NowMs ();
 	const std::string target (path);
 	const std::string parentDir = GetParentDir (target);
-	// Group all layouts published into the same folder within 60 seconds into ONE deck
-	if (g_pubSession.targetPath != parentDir || g_pubSession.sessionFolder.empty () || (now - g_pubSession.lastMs) > 60000) {
-		g_pubSession.targetPath = parentDir;
-		g_pubSession.sessionFolder = GetTempRootDir () + PathSep () + "pub_" + std::to_string (now);
-		EnsureDirExists (g_pubSession.sessionFolder);
-		g_pubSession.itemIndex = 0;
-	}
-	g_pubSession.lastMs = now;
-	g_pubSession.itemIndex += 1;
 
-	const std::string outDeckPath = parentDir + PathSep () + "Archicad_Deck." + formatExt;
+	API_WindowInfo curDb = {};
+	GSErrCode dbErr = GetActiveDatabaseInfo (curDb);
 
 	char logLine[1024] = {0};
-	std::snprintf (logLine, sizeof (logLine), "fmt=%s\tmethod=%d\tidx=%d\tpath=%s\tout=%s",
+	std::snprintf (logLine, sizeof (logLine), "queue: fmt=%s\tmethod=%d\tdbErr=%d\ttype=%d\tpath=%s",
 		formatExt,
 		static_cast<int> (method),
-		g_pubSession.itemIndex,
-		path,
-		outDeckPath.c_str ());
+		static_cast<int> (dbErr),
+		static_cast<int> (curDb.typeID),
+		path);
 	AppendPublishLog (logLine);
 
-	char nameBuf[32] = {0};
-	std::snprintf (nameBuf, sizeof (nameBuf), "%04d.pdf", g_pubSession.itemIndex);
-	const std::string pdfPath = g_pubSession.sessionFolder + PathSep () + nameBuf;
-
-	GSErrCode saveErr = ExportCurrentToHiddenPdf (pdfPath);
-	if (saveErr != NoError) {
+	if (dbErr != NoError || curDb.typeID == API_ZombieWindowID) {
 		if (reportStr != nullptr) {
-			char errText[256] = {0};
-			std::snprintf (errText, sizeof (errText), "Could not export layout as PDF (code %d / 0x%X).",
-				static_cast<int> (saveErr), static_cast<unsigned int> (saveErr));
-			*reportStr = GS::UniString (errText);
+			*reportStr = GS::UniString ("Could not identify active layout.");
 		}
-		return saveErr;
+		return dbErr != NoError ? dbErr : Error;
 	}
 
-	const std::string resDirUtf8 = GetBundleResourcesDir ();
-	char errBuf[2048] = {0};
-	int32_t rc = shilp_deck_export_silent (
-		g_pubSession.sessionFolder.c_str (),
-		outDeckPath.c_str (),
-		formatExt,
-		resDirUtf8.empty () ? nullptr : resDirUtf8.c_str (),
-		errBuf,
-		sizeof (errBuf)
-	);
-	if (rc != 0) {
-		char buildErr[2200] = {0};
-		std::snprintf (buildErr, sizeof (buildErr), "build failed rc=%d msg=%s", rc, errBuf);
-		AppendPublishLog (buildErr);
-		if (reportStr != nullptr) {
-			*reportStr = errBuf[0] != '\0'
-				? Utf8ToUniString (errBuf)
-				: GS::UniString ("Failed building slide deck.");
+	if (g_pendingBatch.items.empty ()) {
+		g_pendingBatch.parentDir = parentDir;
+		g_pendingBatch.formatExt = formatExt;
+	}
+
+	// Avoid duplicating the same layout if published twice in the same batch
+	bool alreadyQueued = false;
+	for (size_t i = 0; i < g_pendingBatch.items.size (); ++i) {
+		if (g_pendingBatch.items[i].dbInfo.databaseUnId.elemSetId == curDb.databaseUnId.elemSetId &&
+			g_pendingBatch.items[i].dbInfo.typeID == curDb.typeID) {
+			alreadyQueued = true;
+			break;
 		}
-		return Error;
+	}
+	if (!alreadyQueued) {
+		PendingSlide slide;
+		slide.dbInfo = curDb;
+		slide.layoutPath = target;
+		g_pendingBatch.items.push_back (slide);
+	}
+
+	if (!g_pendingBatch.scheduled) {
+		g_pendingBatch.scheduled = true;
+		API_ModulID selfId = {};
+		selfId.developerID = 1148283748u;
+		selfId.localID     = 3290848183u;
+#if defined(ServerMainVers_2700)
+		GSErrCode schedErr = ACAPI_AddOnAddOnCommunication_CallFromEventLoop (
+			&selfId, kDeckExportCmdID, kDeckExportCmdVer, nullptr, true, nullptr);
+#else
+		GSErrCode schedErr = ACAPI_Command_CallFromEventLoop (
+			&selfId, kDeckExportCmdID, kDeckExportCmdVer, nullptr, true, nullptr);
+#endif
+		char schedMsg[128] = {0};
+		std::snprintf (schedMsg, sizeof (schedMsg), "queue: CallFromEventLoop err=%d", static_cast<int> (schedErr));
+		AppendPublishLog (schedMsg);
 	}
 
 	return NoError;
@@ -510,6 +646,11 @@ GSErrCode RegisterInterface (void)
 		return err;
 
 #if defined(ServerMainVers_2600)
+#if defined(ServerMainVers_2700)
+	(void)ACAPI_AddOnAddOnCommunication_RegisterSupportedService (kDeckExportCmdID, kDeckExportCmdVer);
+#else
+	(void)ACAPI_Register_SupportedService (kDeckExportCmdID, kDeckExportCmdVer);
+#endif
 #if defined(macintosh)
 	(void)RegisterSingleDeckFormat (kMimeKeynote, "Keynote", "key");
 #endif
@@ -529,6 +670,11 @@ GSErrCode Initialize (void)
 		return err;
 
 #if defined(ServerMainVers_2600)
+#if defined(ServerMainVers_2700)
+	(void)ACAPI_AddOnIntegration_InstallModulCommandHandler (kDeckExportCmdID, kDeckExportCmdVer, DeckExportModulCommandProc);
+#else
+	(void)ACAPI_Install_ModulCommandHandler (kDeckExportCmdID, kDeckExportCmdVer, DeckExportModulCommandProc);
+#endif
 #if defined(macintosh)
 	(void)InstallDeckFormatHandlers (kMimeKeynote, PublishSaveKeynote);
 #endif
