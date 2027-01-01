@@ -18,6 +18,7 @@
 
 #if defined(_WIN32)
 #include <direct.h>
+#include <windows.h>
 #elif defined(macintosh)
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
@@ -399,9 +400,44 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 			b + 1, batch.items.size (), outDeckPath.c_str ());
 		AppendPublishLog (startLine);
 
+		// Auto-closing progress bar showing each layout name
+		Int32 totalSteps = static_cast<Int32> (batch.items.size ());
+		GS::UniString procTitle ("Building slide deck...");
+		Int32 nPhase = 1;
+#if defined(ServerMainVers_2700)
+		(void)ACAPI_ProcessWindow_InitProcessWindow (&procTitle, &nPhase);
+		GS::UniString phaseLabel ("Exporting layouts...");
+		(void)ACAPI_ProcessWindow_SetNextProcessPhase (&phaseLabel, &totalSteps);
+#else
+		(void)ACAPI_Interface (APIIo_InitProcessWindowID, &procTitle, &nPhase);
+		GS::UniString phaseLabel ("Exporting layouts...");
+		(void)ACAPI_Interface (APIIo_SetNextProcessPhaseID, &phaseLabel, &totalSteps);
+#endif
+
 		int exportedCount = 0;
 		for (size_t i = 0; i < batch.items.size (); ++i) {
 			const PendingSlide& slide = batch.items[i];
+
+			// Show the layout name in the progress bar
+			GS::UniString slideName;
+			if (slide.dbInfo.title[0] != 0) {
+				slideName = GS::UniString (slide.dbInfo.title);
+			} else {
+				const size_t sepPos = slide.layoutPath.find_last_of ("/\\");
+				const std::string base = (sepPos == std::string::npos)
+					? slide.layoutPath
+					: slide.layoutPath.substr (sepPos + 1);
+				slideName = Utf8ToUniString (base.c_str ());
+			}
+			Int32 stepVal = static_cast<Int32> (i + 1);
+#if defined(ServerMainVers_2700)
+			(void)ACAPI_ProcessWindow_SetProcessControl (&slideName);
+			(void)ACAPI_ProcessWindow_SetProcessValue (&stepVal);
+#else
+			(void)ACAPI_Interface (APIIo_SetProcessControlID, &slideName, nullptr);
+			(void)ACAPI_Interface (APIIo_SetProcessValueID, &stepVal, nullptr);
+#endif
+
 			GSErrCode swErr = SwitchToWindow (slide.dbInfo);
 			char swMsg[256] = {0};
 			std::snprintf (swMsg, sizeof (swMsg), "deferred: item %zu switch err=%d", i + 1, static_cast<int> (swErr));
@@ -419,6 +455,12 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 				exportedCount += 1;
 			}
 		}
+
+#if defined(ServerMainVers_2700)
+		(void)ACAPI_ProcessWindow_CloseProcessWindow ();
+#else
+		(void)ACAPI_Interface (APIIo_CloseProcessWindowID, nullptr, nullptr);
+#endif
 
 		if (exportedCount == 0) {
 			AppendPublishLog ("deferred: 0 slides exported");
@@ -518,9 +560,9 @@ static GSErrCode PublishDeckCommon (
 		return dbErr != NoError ? dbErr : Error;
 	}
 
-	// Write a 2 KB placeholder file so Archicad Publisher marks the row "Saved" instead of "Failed"
-	// (a 1-byte file can display as 0 KB / fail Publisher's check); DeckExportModulCommandProc removes it
-	// right after building the single combined deck.
+	// Write a 2 KB OS-hidden placeholder file so Archicad Publisher marks the row "Saved"
+	// instead of "Failed", while users never see or click a broken .pptx in Explorer/Finder.
+	// DeckExportModulCommandProc deletes it right after building the single combined deck.
 	bool phOk = false;
 	FILE* ph = std::fopen (target.c_str (), "wb");
 	if (ph != nullptr) {
@@ -528,6 +570,13 @@ static GSErrCode PublishDeckCommon (
 		const size_t written = std::fwrite (kPlaceholder, 1, sizeof (kPlaceholder), ph);
 		std::fclose (ph);
 		phOk = (written == sizeof (kPlaceholder));
+		if (phOk) {
+#if defined(_WIN32)
+			SetFileAttributesA (target.c_str (), FILE_ATTRIBUTE_HIDDEN);
+#elif defined(macintosh)
+			chflags (target.c_str (), UF_HIDDEN);
+#endif
+		}
 	}
 	{
 		char phLog[256] = {0};
@@ -627,7 +676,7 @@ static GSErrCode PublishFormatInfoGetter (const API_UserData* const userData, GS
 {
 	(void)userData;
 	(void)general;
-	info = GS::UniString ("16:9 editable slide deck");
+	info = GS::UniString ("Single deck - click Close when done to finish");
 	return NoError;
 }
 #endif
@@ -642,7 +691,7 @@ static GSErrCode RegisterSingleDeckFormat (
 	formatData.popUpText = GS::UniString (popUpName);
 	formatData.fileExtText2D = GS::UniString (fileExt);
 	formatData.fileExtText3D = GS::UniString ("");
-	formatData.windowTypes.Push (APIWind_LayoutID);
+	// Single-file mode only: leave windowTypes empty so format only appears in "Create single file"
 	formatData.singleFile = true;
 	formatData.windowTypesInSingleFile.Push (APIWind_LayoutID);
 	formatData.iconID = DG::Icon::NoIcon;
