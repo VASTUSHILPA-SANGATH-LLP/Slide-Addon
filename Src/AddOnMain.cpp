@@ -684,7 +684,7 @@ static GSErrCode RegisterSingleDeckFormat (
 	formatData.popUpText = GS::UniString (popUpName);
 	formatData.fileExtText2D = GS::UniString (fileExt);
 	formatData.fileExtText3D = GS::UniString ("");
-	// Single-file mode only: leave windowTypes empty so format only appears in "Create single file"
+	formatData.windowTypes.Push (APIWind_LayoutID);
 	formatData.singleFile = true;
 	formatData.windowTypesInSingleFile.Push (APIWind_LayoutID);
 	formatData.iconID = DG::Icon::NoIcon;
