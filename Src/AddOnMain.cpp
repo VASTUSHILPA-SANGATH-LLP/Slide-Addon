@@ -401,17 +401,12 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 		AppendPublishLog (startLine);
 
 		// Auto-closing progress bar showing each layout name
-		Int32 totalSteps = static_cast<Int32> (batch.items.size ());
+		Int32 totalPhases = static_cast<Int32> (batch.items.size ());
 		GS::UniString procTitle ("Building slide deck...");
-		Int32 nPhase = 1;
 #if defined(ServerMainVers_2700)
-		(void)ACAPI_ProcessWindow_InitProcessWindow (&procTitle, &nPhase);
-		GS::UniString phaseLabel ("Exporting layouts...");
-		(void)ACAPI_ProcessWindow_SetNextProcessPhase (&phaseLabel, &totalSteps);
+		(void)ACAPI_ProcessWindow_InitProcessWindow (&procTitle, &totalPhases);
 #else
-		(void)ACAPI_Interface (APIIo_InitProcessWindowID, &procTitle, &nPhase);
-		GS::UniString phaseLabel ("Exporting layouts...");
-		(void)ACAPI_Interface (APIIo_SetNextProcessPhaseID, &phaseLabel, &totalSteps);
+		(void)ACAPI_Interface (APIIo_InitProcessWindowID, &procTitle, &totalPhases);
 #endif
 
 		int exportedCount = 0;
@@ -429,13 +424,11 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 					: slide.layoutPath.substr (sepPos + 1);
 				slideName = Utf8ToUniString (base.c_str ());
 			}
-			Int32 stepVal = static_cast<Int32> (i + 1);
+			Int32 maxVal = 1;
 #if defined(ServerMainVers_2700)
-			(void)ACAPI_ProcessWindow_SetProcessControl (&slideName);
-			(void)ACAPI_ProcessWindow_SetProcessValue (&stepVal);
+			(void)ACAPI_ProcessWindow_SetNextProcessPhase (&slideName, &maxVal);
 #else
-			(void)ACAPI_Interface (APIIo_SetProcessControlID, &slideName, nullptr);
-			(void)ACAPI_Interface (APIIo_SetProcessValueID, &stepVal, nullptr);
+			(void)ACAPI_Interface (APIIo_SetNextProcessPhaseID, &slideName, &maxVal);
 #endif
 
 			GSErrCode swErr = SwitchToWindow (slide.dbInfo);
