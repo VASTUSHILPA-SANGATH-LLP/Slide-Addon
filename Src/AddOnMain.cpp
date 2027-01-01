@@ -23,6 +23,7 @@
 #include <CoreFoundation/CoreFoundation.h>
 #include <dlfcn.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 static const GSResID AddOnInfoID          = ID_ADDON_INFO;
@@ -237,6 +238,81 @@ static void RunSendToKeynote ()
 
 #if defined(ServerMainVers_2600)
 
+#if defined(_WIN32)
+static std::wstring Utf8ToWide (const std::string& utf8)
+{
+	if (utf8.empty ())
+		return std::wstring ();
+	const int needed = MultiByteToWideChar (CP_UTF8, 0, utf8.c_str (), -1, nullptr, 0);
+	if (needed <= 1)
+		return std::wstring ();
+	std::wstring wide (static_cast<size_t> (needed - 1), L'\0');
+	MultiByteToWideChar (CP_UTF8, 0, utf8.c_str (), -1, &wide[0], needed);
+	return wide;
+}
+#endif
+
+static void RemoveFileUtf8 (const std::string& path)
+{
+#if defined(_WIN32)
+	const std::wstring wpath = Utf8ToWide (path);
+	if (!wpath.empty ()) {
+		_wremove (wpath.c_str ());
+	} else {
+		std::remove (path.c_str ());
+	}
+#else
+	std::remove (path.c_str ());
+#endif
+}
+
+static void RemoveDirUtf8 (const std::string& path)
+{
+#if defined(_WIN32)
+	const std::wstring wpath = Utf8ToWide (path);
+	if (!wpath.empty ()) {
+		_wrmdir (wpath.c_str ());
+	} else {
+		_rmdir (path.c_str ());
+	}
+#else
+	rmdir (path.c_str ());
+#endif
+}
+
+static bool WriteHiddenPlaceholderUtf8 (const std::string& path)
+{
+	static const char kPlaceholder[2048] = {0};
+#if defined(_WIN32)
+	const std::wstring wpath = Utf8ToWide (path);
+	FILE* ph = wpath.empty () ? std::fopen (path.c_str (), "wb") : _wfopen (wpath.c_str (), L"wb");
+	if (ph == nullptr)
+		return false;
+	const size_t written = std::fwrite (kPlaceholder, 1, sizeof (kPlaceholder), ph);
+	std::fclose (ph);
+	if (written != sizeof (kPlaceholder))
+		return false;
+	if (!wpath.empty ()) {
+		SetFileAttributesW (wpath.c_str (), FILE_ATTRIBUTE_HIDDEN);
+	} else {
+		SetFileAttributesA (path.c_str (), FILE_ATTRIBUTE_HIDDEN);
+	}
+	return true;
+#else
+	FILE* ph = std::fopen (path.c_str (), "wb");
+	if (ph == nullptr)
+		return false;
+	const size_t written = std::fwrite (kPlaceholder, 1, sizeof (kPlaceholder), ph);
+	std::fclose (ph);
+	if (written != sizeof (kPlaceholder))
+		return false;
+#if defined(macintosh)
+	chflags (path.c_str (), UF_HIDDEN);
+#endif
+	return true;
+#endif
+}
+
 static const char* kMimePowerPoint = "application/vnd.sangath.powerpoint";
 #if defined(macintosh)
 static const char* kMimeKeynote = "application/vnd.sangath.keynote";
@@ -388,7 +464,7 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 
 		// Remove the temporary placeholders created so Publisher showed "Saved" instead of "Failed"
 		for (size_t p = 0; p < batch.placeholderPaths.size (); ++p) {
-			std::remove (batch.placeholderPaths[p].c_str ());
+			RemoveFileUtf8 (batch.placeholderPaths[p]);
 		}
 
 		const std::string sessionFolder = GetTempRootDir () + PathSep () + "pub_" + std::to_string (NowMs ()) + "_" + std::to_string (b);
@@ -410,6 +486,7 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 #endif
 
 		int exportedCount = 0;
+		std::vector<std::string> exportedPdfPaths;
 		for (size_t i = 0; i < batch.items.size (); ++i) {
 			const PendingSlide& slide = batch.items[i];
 
@@ -445,6 +522,7 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 
 			GSErrCode saveErr = ExportCurrentToHiddenPdf (pdfPath);
 			if (saveErr == NoError) {
+				exportedPdfPaths.push_back (pdfPath);
 				exportedCount += 1;
 			}
 		}
@@ -456,6 +534,10 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 #endif
 
 		if (exportedCount == 0) {
+			for (size_t p = 0; p < exportedPdfPaths.size (); ++p) {
+				RemoveFileUtf8 (exportedPdfPaths[p]);
+			}
+			RemoveDirUtf8 (sessionFolder);
 			AppendPublishLog ("deferred: 0 slides exported");
 			DGAlert (
 				DG_ERROR,
@@ -477,6 +559,10 @@ static GSErrCode DeckExportModulCommandProc (GSHandle params, GSPtr resultData, 
 			errBuf,
 			sizeof (errBuf)
 		);
+		for (size_t p = 0; p < exportedPdfPaths.size (); ++p) {
+			RemoveFileUtf8 (exportedPdfPaths[p]);
+		}
+		RemoveDirUtf8 (sessionFolder);
 		if (rc != 0) {
 			char buildErr[2200] = {0};
 			std::snprintf (buildErr, sizeof (buildErr), "deferred: build failed rc=%d msg=%s", rc, errBuf);
@@ -556,21 +642,7 @@ static GSErrCode PublishDeckCommon (
 	// Write a 2 KB OS-hidden placeholder file so Archicad Publisher marks the row "Saved"
 	// instead of "Failed", while users never see or click a broken .pptx in Explorer/Finder.
 	// DeckExportModulCommandProc deletes it right after building the single combined deck.
-	bool phOk = false;
-	FILE* ph = std::fopen (target.c_str (), "wb");
-	if (ph != nullptr) {
-		static const char kPlaceholder[2048] = {0};
-		const size_t written = std::fwrite (kPlaceholder, 1, sizeof (kPlaceholder), ph);
-		std::fclose (ph);
-		phOk = (written == sizeof (kPlaceholder));
-		if (phOk) {
-#if defined(_WIN32)
-			SetFileAttributesA (target.c_str (), FILE_ATTRIBUTE_HIDDEN);
-#elif defined(macintosh)
-			chflags (target.c_str (), UF_HIDDEN);
-#endif
-		}
-	}
+	const bool phOk = WriteHiddenPlaceholderUtf8 (target);
 	{
 		char phLog[256] = {0};
 		std::snprintf (phLog, sizeof (phLog), "queue: placeholder ok=%d bytes=%zu",
